@@ -73,6 +73,9 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 
 ## Deploy on Vercel
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+1. Import this repository in Vercel with the **Next.js** framework preset and the repository root as the Root Directory.
+2. Set the Production Branch to `main`. Use Preview deployments to test changes from `dev` and feature branches.
+3. Set server-side Environment Variables using `.env.example` as a reference. Use a PostgreSQL connection URL for `DATABASE`, the deployment origin for `BETTER_AUTH_URL`, and a generated `BETTER_AUTH_SECRET`. If you set `APP_URL`, use the same origin. Set `PROMPTPAY_PHONE` for paid checkout and use your managed Redis URL for `REDIS_URL`.
+4. Configure Preview with its own environment values, including an auth origin that matches the preview URL you use for testing.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+See the [Next.js guide on Vercel](https://vercel.com/docs/frameworks/full-stack/nextjs) and [Vercel environment variables](https://vercel.com/docs/environment-variables).
