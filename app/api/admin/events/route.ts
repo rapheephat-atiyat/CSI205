@@ -17,6 +17,6 @@ export const POST = withHandler(async (req) => {
     const actor = await requirePermission(req, PERMISSIONS.EVENT_CREATE);
     const input = await readJson<EventInput>(req);
     const event = await createEvent(input, actor.id);
-    invalidatePublicEvents();
+    await invalidatePublicEvents();
     return success(event, 201);
 });

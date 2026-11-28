@@ -16,6 +16,23 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
+## Redis cache
+
+เริ่ม Redis บนเครื่องด้วย Docker Compose แล้วตั้ง `REDIS_URL=redis://127.0.0.1:6380` ใน `.env.local` ก่อนเปิด `npm run dev`
+
+```bash
+docker compose -f compose.redis.yaml up -d --wait
+docker compose -f compose.redis.yaml exec redis redis-cli ping
+```
+
+Redis เก็บรายการอีเวนต์สาธารณะและ FAQ ที่เผยแพร่ไว้ 60 วินาที หน้า Home, งานทั้งหมด และ FAQ ใช้ข้อมูลชุดเดียวกับ API แอดมินบันทึกแล้วระบบล้างแคชรายการที่เกี่ยวข้อง เมื่อ Redis ขัดข้อง ระบบอ่าน PostgreSQL และรายการที่ล้างไม่สำเร็จจะหมดอายุตาม TTL ถ้าไม่ตั้ง `REDIS_URL` ระบบจะใช้ Next.js Cache เดิม
+
+เซสชัน สิทธิ์ ยอดโทเคน คำสั่งซื้อ และข้อมูลที่ใช้จองบัตรยังอ่านจาก PostgreSQL ตามเดิม
+
+บน Vercel ให้เชื่อม Redis จาก Marketplace หรือใช้ Redis ที่มีอยู่ แล้วตั้ง `REDIS_URL` เป็น URL แบบ TCP/TLS ของผู้ให้บริการ เช่น `rediss://…` ใน Environment Variables ของโปรเจกต์ เลือก Redis ในภูมิภาคเดียวกับฟังก์ชัน และแยกฐาน Redis ของ Preview ออกจาก Production เมื่อทำได้ หากต้องใช้ฐานร่วมกัน ให้ตั้ง `REDIS_CACHE_PREFIX` คนละค่าตามสภาพแวดล้อมหรือฐานข้อมูลที่แคช URL และตัวแปรเหล่านี้ใช้ฝั่งเซิร์ฟเวอร์
+
+ทดสอบการใช้ Redis และการล้างแคชผ่าน `npm run test:faq` โดยตั้ง `TEST_DATABASE` เป็น URL ของ PostgreSQL บน localhost ที่ลงท้ายด้วยชื่อฐานว่างที่ยังไม่มี เช่น `/tuatua_faq_api_test_a1b2c3d4` และตั้ง `TEST_REDIS_URL=redis://127.0.0.1:6380`
+
 ## FAQ seed
 
 ตั้ง `DATABASE` ใน `.env` ให้ชี้ฐานข้อมูลที่ต้องการ แล้วรัน:

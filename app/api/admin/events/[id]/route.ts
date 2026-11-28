@@ -19,7 +19,7 @@ export const DELETE = withHandler(async (req, { params }: Context) => {
     const { id } = await params;
     const actor = await requirePermission(req, PERMISSIONS.EVENT_CREATE);
     const result = await setEventArchived(id, true, actor.id);
-    invalidatePublicEvents();
+    await invalidatePublicEvents();
     return success(result);
 });
 
@@ -28,6 +28,6 @@ export const PATCH = withHandler(async (req, { params }: Context) => {
     const actor = await requirePermission(req, PERMISSIONS.EVENT_UPDATE, { eventId: id });
     const input = await readJson<Partial<EventInput>>(req);
     const event = await updateEvent(id, input, actor.id);
-    invalidatePublicEvents();
+    await invalidatePublicEvents();
     return success(event);
 });

@@ -11,6 +11,6 @@ export const POST = withHandler(async (request, { params }: Context) => {
     const actor = await requirePermission(request, PERMISSIONS.EVENT_CREATE);
     const { id } = await params;
     const result = await setEventArchived(id, false, actor.id);
-    invalidatePublicEvents();
+    await invalidatePublicEvents();
     return success(result);
 });

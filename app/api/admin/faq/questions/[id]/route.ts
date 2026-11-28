@@ -21,7 +21,7 @@ export const PATCH = withHandler(async (request, { params }: Context) => {
     const { id } = await params;
     const input = await readJson<UpdateFaqQuestionInput>(request);
     const question = await updateFaqQuestion(id, input);
-    invalidatePublicFaq();
+    await invalidatePublicFaq();
     return success(question);
 });
 
@@ -29,6 +29,6 @@ export const DELETE = withHandler(async (request, { params }: Context) => {
     await requireAdmin(request);
     const { id } = await params;
     const result = await deleteFaqQuestion(id);
-    invalidatePublicFaq();
+    await invalidatePublicFaq();
     return success(result);
 });
