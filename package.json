@@ -7,10 +7,6 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
-    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
-    "upload": "opennextjs-cloudflare build && opennextjs-cloudflare upload",
-    "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts",
     "test:db": "ts-node -r tsconfig-paths/register --project tsconfig.typeorm.json server/database/tests/memberships.test.ts",
     "test:db:integration": "ts-node -r tsconfig-paths/register --project tsconfig.typeorm.json server/database/tests/user-role-permissions.integration.test.ts",
     "test:faq": "ts-node -r tsconfig-paths/register --project tsconfig.typeorm.json server/database/tests/faq-api.integration.test.ts",
@@ -61,7 +57,6 @@
     "vaul": "^1.1.2"
   },
   "devDependencies": {
-    "@opennextjs/cloudflare": "^1.20.15",
     "@tailwindcss/turbopack": "^4",
     "@tailwindcss/typography": "^0.5.20",
     "@types/node": "^20",
@@ -75,12 +70,9 @@
     "tailwindcss": "^4",
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
-    "typescript": "^5",
-    "wrangler": "^4.152.0"
+    "typescript": "^5"
   },
   "allowScripts": {
-    "esbuild@0.28.2": true,
-    "unrs-resolver@1.12.2": true,
-    "workerd@1.20261019.1": true
+    "unrs-resolver@1.12.2": true
   }
 }
