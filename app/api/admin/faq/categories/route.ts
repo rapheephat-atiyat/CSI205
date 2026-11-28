@@ -12,4 +12,4 @@ export const POST = withHandler(async (request) => {
     const category = await createFaqCategory(input);
     await invalidatePublicFaq();
     return success(category, 201);
-});
+}, ["faq"]);

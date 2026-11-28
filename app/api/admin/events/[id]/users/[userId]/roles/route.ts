@@ -9,5 +9,5 @@ type Context = { params: Promise<{ id: string; userId: string }> };
 export const POST = withHandler(async (req, { params }: Context) => {
     const { id, userId, user } = await authorizeAdminEvent(req, params, PERMISSIONS.PERMISSION_MANAGE);
     return privateSuccess(await assignEventRole(id, userId, user, await readJson<AssignUserRoleInput>(req)), 201);
-});
+}, ["users", "activity"]);
 

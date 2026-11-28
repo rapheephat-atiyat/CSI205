@@ -1,8 +1,9 @@
+import { readDataCache } from "@/server/cache/data";
 import type { UpdateFaqQuestionInput } from "@/lib/api-types";
 import { requireAdmin } from "@/server/auth/permission";
 import { withHandler } from "@/server/http/handler";
 import { readJson } from "@/server/http/request";
-import { success } from "@/server/http/response";
+import { privateSuccess as success } from "@/server/http/response";
 import { deleteFaqQuestion, getFaqQuestion, updateFaqQuestion } from "@/server/services/faq.service";
 import { invalidatePublicFaq } from "@/server/cache/tags";
 
@@ -11,9 +12,7 @@ type Context = { params: Promise<{ id: string }> };
 export const GET = withHandler(async (request, { params }: Context) => {
     await requireAdmin(request);
     const { id } = await params;
-    const response = success(await getFaqQuestion(id));
-    response.headers.set("Cache-Control", "no-store");
-    return response;
+    return success(await readDataCache({ scopes: ["faq"], ttl: 30 }, ["faq-question", id], () => getFaqQuestion(id)));
 });
 
 export const PATCH = withHandler(async (request, { params }: Context) => {
@@ -23,7 +22,7 @@ export const PATCH = withHandler(async (request, { params }: Context) => {
     const question = await updateFaqQuestion(id, input);
     await invalidatePublicFaq();
     return success(question);
-});
+}, ["faq"]);
 
 export const DELETE = withHandler(async (request, { params }: Context) => {
     await requireAdmin(request);
@@ -31,4 +30,4 @@ export const DELETE = withHandler(async (request, { params }: Context) => {
     const result = await deleteFaqQuestion(id);
     await invalidatePublicFaq();
     return success(result);
-});
+}, ["faq"]);

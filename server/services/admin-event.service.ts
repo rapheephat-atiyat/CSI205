@@ -1,4 +1,5 @@
 import "server-only";
+import { readDataCache } from "@/server/cache/data";
 import type { AdminActivityItem, AdminExportTicket, AdminStore, AdminUser, AssignUserRoleInput, EventOverviewReport, StoreInput } from "@/lib/api-types";
 import { EVENT_ADMIN_PERMISSIONS, PERMISSIONS, type Permission } from "@/lib/permissions";
 import { hasPermission } from "@/server/auth/permission";
@@ -33,6 +34,10 @@ export async function ensureEvent(eventId: string) {
 export async function getEventOverview(eventId: string): Promise<EventOverviewReport> {
     await ensureEvent(eventId);
     await releaseExpiredOrderHolds({ eventId });
+    return readDataCache({ scopes: ["events", "orders", "wallet"], ttl: 15 }, ["event-overview", eventId], () => readEventOverview(eventId));
+}
+
+async function readEventOverview(eventId: string): Promise<EventOverviewReport> {
     const db = await getDatabase();
     const [overview, paidOrders, pending, pendingTickets, buckets] = await Promise.all([
         getOverviewReport(eventId),

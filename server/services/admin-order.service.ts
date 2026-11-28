@@ -1,5 +1,6 @@
 import "server-only";
 import type { AdminOrderDetail, AdminOrderFilters, AdminOrderSummary, OrderReviewInput, OrderShippingUpdate, Paginated } from "@/lib/api-types";
+import { readDataCache } from "@/server/cache/data";
 import { getDatabase } from "@/server/database/database.souce";
 import { Order, OrderShipping, Ticket } from "@/server/database/entities";
 import { ORDER_STATUSES, SHIPPING_STATUSES, TICKET_STATUSES } from "@/server/database/enums/domain.enum";
@@ -15,6 +16,12 @@ export async function listAdminOrders(eventId: string, filters: AdminOrderFilter
     const page = Number(filters.page ?? 1);
     if (!Number.isSafeInteger(page) || page < 1 || page > 10000 || (filters.query?.length ?? 0) > 100) throw new ApiError("VALIDATION_ERROR", "ตัวกรองไม่ถูกต้อง", 422);
     await releaseExpiredOrderHolds({ eventId });
+    const search = filters.query?.trim() ?? "";
+    if (search) return readAdminOrders(eventId, filters, page);
+    return readDataCache({ scopes: ["orders", "users"], ttl: 15 }, ["admin-orders", eventId, page, filters.status, filters.review === "pending"], () => readAdminOrders(eventId, filters, page));
+}
+
+async function readAdminOrders(eventId: string, filters: AdminOrderFilters, page: number): Promise<Paginated<AdminOrderSummary>> {
     const db = await getDatabase();
     const query = db.getRepository(Order).createQueryBuilder("o").innerJoin("o.user", "buyer")
         .where("o.eventId = :eventId", { eventId });
@@ -33,9 +40,14 @@ export async function listAdminOrders(eventId: string, filters: AdminOrderFilter
     return { total, page, pageSize: 20, items: rows.map((row) => ({ ...row, ticketCount: Number(row.ticketCount), createdAt: row.createdAt.toISOString(), reviewedAt: row.reviewedAt?.toISOString() ?? null })) };
 }
 
-export async function getAdminOrder(eventId: string, orderId: string): Promise<AdminOrderDetail> {
+export async function getAdminOrder(eventId: string, orderId: string, { cached = false } = {}): Promise<AdminOrderDetail> {
     readUuid(orderId, "รหัสคำสั่งซื้อ");
     await releaseExpiredOrderHolds({ eventId, id: orderId });
+    if (!cached) return readAdminOrder(eventId, orderId);
+    return readDataCache({ scopes: ["orders", "users", "events"], ttl: 15 }, ["admin-order", eventId, orderId], () => readAdminOrder(eventId, orderId));
+}
+
+async function readAdminOrder(eventId: string, orderId: string): Promise<AdminOrderDetail> {
     const db = await getDatabase();
     const order = await db.getRepository(Order).findOne({ where: { id: orderId, eventId }, relations: { user: true, shipping: true, tickets: { eventTicket: true } } });
     if (!order) throw new ApiError("ORDER_NOT_FOUND", "ไม่พบคำสั่งซื้อในงานนี้", 404);

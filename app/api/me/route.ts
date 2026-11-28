@@ -14,4 +14,4 @@ export const PATCH = withHandler(async (req) => {
     const user = await requireUser(req);
     const input = await readJson<UserInput>(req);
     return privateSuccess(await updateMe(user.id, input));
-});
+}, ["users"]);

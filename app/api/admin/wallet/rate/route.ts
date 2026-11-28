@@ -9,4 +9,4 @@ export const PATCH = withHandler(async (request) => {
     const admin = await requireAdmin(request);
     const body = await readJson<TokenRate>(request);
     return success(await updateTokenRate(admin.id, body.bahtPerToken));
-});
+}, ["pricing", "activity"]);

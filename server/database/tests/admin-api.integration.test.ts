@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { after, before, test } from "node:test";
+import { Redis } from "ioredis";
 import { Pool } from "pg";
 import { DataSource } from "typeorm";
 import { createDatabaseOptions } from "../database.options";
@@ -21,6 +22,10 @@ const databaseUrl = new URL(process.env.TEST_DATABASE);
 const databaseName = databaseUrl.pathname.slice(1);
 assert.ok(["127.0.0.1", "localhost"].includes(databaseUrl.hostname));
 assert.match(databaseName, /^tuatua_admin_api_test_[a-f0-9]{8}$/);
+const redisUrl = process.env.TEST_REDIS_URL;
+if (redisUrl) assert.ok(["localhost", "127.0.0.1"].includes(new URL(redisUrl).hostname), "Admin cache tests require local Redis.");
+const redisPrefix = `tuatua:admin-test:${randomUUID()}`;
+const redis = redisUrl ? new Redis(redisUrl, { lazyConnect: true, connectTimeout: 2000, retryStrategy: () => null }) : undefined;
 const adminUrl = new URL(databaseUrl); adminUrl.pathname = "/postgres";
 const adminPool = new Pool({ connectionString: adminUrl.href, max: 1, connectionTimeoutMillis: 5000 });
 const source = new DataSource({ ...createDatabaseOptions(databaseUrl.href), migrations: [resolve(__dirname, "../migrations/*.ts")], migrationsTableName: "tuatua_migrations", migrationsTransactionMode: "all" });
@@ -58,6 +63,7 @@ async function grant(user: Session, eventId: string | null, permissions = EVENT_
 }
 
 before(async () => {
+    await redis?.connect();
     await adminPool.query(`CREATE DATABASE "${databaseName}"`); createdDatabase = true;
     await source.initialize(); await source.runMigrations();
     [firstEvent, secondEvent] = await source.manager.save(Events, ["admin-first", "admin-other"].map((slug) => ({ slug, title: slug, subTitle: "Test", venue: "Test", description: "Test", banner: "", thumbnail: "", buyAt: new Date("2020-01-01"), buyEndAt: new Date("2030-01-01"), minTicketQTY: 1, maxTicketQTY: 5, allowShipping: true, shippingFee: "20.00" })));
@@ -80,7 +86,7 @@ before(async () => {
     const address = probe.address(); assert.ok(address && typeof address !== "string");
     baseUrl = `http://127.0.0.1:${address.port}`;
     await new Promise<void>((resolve) => probe.close(() => resolve()));
-    server = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "dev", "--hostname", "127.0.0.1", "--port", String(address.port)], { cwd: resolve(__dirname, "../../.."), windowsHide: true, env: { ...process.env, DATABASE: databaseUrl.href, APP_URL: baseUrl, BETTER_AUTH_URL: baseUrl, BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), PROMPTPAY_PHONE: "0812345678", NEXT_TELEMETRY_DISABLED: "1" }, stdio: ["ignore", "pipe", "pipe"] });
+    server = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "dev", "--hostname", "127.0.0.1", "--port", String(address.port)], { cwd: resolve(__dirname, "../../.."), windowsHide: true, env: { ...process.env, DATABASE: databaseUrl.href, APP_URL: baseUrl, BETTER_AUTH_URL: baseUrl, BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), PROMPTPAY_PHONE: "0812345678", NEXT_TELEMETRY_DISABLED: "1", REDIS_URL: redisUrl ?? "", REDIS_CACHE_PREFIX: redisPrefix }, stdio: ["ignore", "pipe", "pipe"] });
     const collect = (chunk: Buffer) => { serverLog = (serverLog + chunk.toString()).slice(-16000); };
     server.stdout?.on("data", collect); server.stderr?.on("data", collect);
     const deadline = Date.now() + 120000;
@@ -98,6 +104,7 @@ before(async () => {
 }, { timeout: 180000 });
 
 after(async () => {
+    redis?.disconnect();
     if (server?.pid && server.exitCode === null) {
         if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(server.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
         else { server.kill("SIGTERM"); await new Promise<void>((resolve) => { server?.once("exit", resolve); setTimeout(resolve, 5000).unref(); }); }
@@ -117,6 +124,32 @@ async function submit(order: OrderDetail) { return ok(await request<OrderDetail>
 test("admin workflows through real HTTP sessions and a migrated disposable database", { timeout: 300000 }, async (t) => {
     let approved: OrderDetail;
     let store: StoreDetail;
+    await t.test("wallet reads are private and isolated; a top-up invalidates the previous balance", async () => {
+        const reader = await signup("cache-wallet-reader");
+        const walletPath = "/api/me/wallet";
+        const first = await request<WalletDetail>(walletPath, "GET", undefined, reader);
+        const wallet = ok(first);
+        assert.equal(first.headers.get("cache-control"), "private, no-store");
+        assert.equal(wallet.total, "0.00");
+        if (redis) {
+            // This directly edits the disposable DB to distinguish a hit from a second DB read.
+            await source.query("UPDATE wallets SET total = 2 WHERE id = $1", [wallet.id]);
+            assert.equal(ok(await request<WalletDetail>(walletPath, "GET", undefined, reader)).total, "0.00");
+            const [, keys] = await redis.scan("0", "MATCH", `{${redisPrefix}:data:v1}:private:*`, "COUNT", 100);
+            assert.equal(keys.length, 1);
+            const value = await redis.get(keys[0]);
+            assert.ok(value && !value.includes(reader.id) && !value.startsWith("{"));
+            const ttl = await redis.ttl(keys[0]);
+            assert.ok(ttl > 0 && ttl <= 15);
+        }
+        const otherWallet = ok(await request<WalletDetail>(walletPath, "GET", undefined, otherUser));
+        assert.equal(otherWallet.userId, otherUser.id);
+        assert.notEqual(otherWallet.id, wallet.id);
+        denied(await request(walletPath), 401);
+        const toppedUp = ok(await request<WalletDetail>("/api/admin/wallet/topup", "POST", { userId: reader.id, amount: 3 }, owner));
+        assert.equal(toppedUp.total, redis ? "5.00" : "3.00");
+        assert.equal(ok(await request<WalletDetail>(walletPath, "GET", undefined, reader)).total, toppedUp.total);
+    });
     await t.test("all new handlers require authentication, admin role, own event and explicit permission", async () => {
         const missing = randomUUID();
         const endpoints: [string, string][] = [["GET", "/orders"], ["GET", `/orders/${missing}`], ["GET", `/orders/${missing}/slip`], ["POST", `/orders/${missing}/review`], ["PATCH", `/orders/${missing}/shipping`], ["GET", "/overview"], ["GET", "/activities"], ["GET", "/reports"], ["GET", "/stores"], ["POST", "/stores"], ["PATCH", `/stores/${missing}`], ["DELETE", `/stores/${missing}`], ["GET", "/users"], ["POST", `/users/${missing}/roles`], ["PATCH", `/users/${missing}/roles/${missing}`], ["DELETE", `/users/${missing}/roles/${missing}`]];
@@ -128,6 +161,10 @@ test("admin workflows through real HTTP sessions and a migrated disposable datab
         denied(await request(path(secondEvent) + "/orders", "GET", undefined, scoped), 403);
         const reply = await request<Paginated<AdminOrderSummary>>(path() + "/orders", "GET", undefined, scoped);
         assert.deepEqual(ok(reply).items, []); assert.match(reply.headers.get("cache-control") ?? "", /private.*no-store/);
+        ok(await request("/api/staff/overview", "GET", undefined, scoped));
+        ok(await request("/api/staff/attendees", "GET", undefined, scoped));
+        denied(await request("/api/staff/overview", "GET", undefined, customer), 403);
+        denied(await request("/api/staff/attendees", "GET", undefined, customer), 403);
     });
     await t.test("bad IDs, filters, input and proof-less approvals return explicit errors", async () => {
         denied(await request(path() + "/orders?page=0", "GET", undefined, owner), 422);

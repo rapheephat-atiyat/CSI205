@@ -9,4 +9,4 @@ export const POST = withHandler(async (req) => {
     const staff = await requireUser(req);
     const { qrToken, action } = await readJson<ScanTicketInput>(req);
     return success(await scanTicket(staff, qrToken, action));
-});
+}, ["orders"]);

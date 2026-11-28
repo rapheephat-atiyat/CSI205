@@ -1,6 +1,7 @@
 import "server-only";
 import type { CreateOrderInput, OrderDetail, TicketItem } from "@/lib/api-types";
 import { getBookingDays } from "@/lib/booking-days";
+import { invalidateData, readDataCache } from "@/server/cache/data";
 import { getDatabase } from "@/server/database/database.souce";
 import { Events, EventSession, EventTicket, Order, OrderShipping, Ticket, User } from "@/server/database/entities";
 import { DELIVERY_METHODS, ORDER_STATUSES, TICKET_STATUSES } from "@/server/database/enums/domain.enum";
@@ -183,6 +184,16 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
 export async function getMyOrder(userId: string, id: string): Promise<OrderDetail> {
     if (!uuidPattern.test(id)) throw new ApiError("ORDER_NOT_FOUND", "ไม่พบคำสั่งซื้อ", 404);
     await releaseExpiredOrderHolds({ id, userId });
+    return readMyOrder(userId, id);
+}
+
+export async function getMyOrderForDisplay(userId: string, id: string): Promise<OrderDetail> {
+    if (!uuidPattern.test(id)) throw new ApiError("ORDER_NOT_FOUND", "ไม่พบคำสั่งซื้อ", 404);
+    await releaseExpiredOrderHolds({ id, userId });
+    return readDataCache({ scopes: ["orders", "events"], ttl: 15 }, ["my-order", userId, id], () => readMyOrder(userId, id));
+}
+
+async function readMyOrder(userId: string, id: string): Promise<OrderDetail> {
     const db = await getDatabase();
     const order = await db.getRepository(Order).findOne({ where: { id, userId }, relations: orderRelations });
     if (!order) throw new ApiError("ORDER_NOT_FOUND", "ไม่พบคำสั่งซื้อ", 404);
@@ -219,7 +230,7 @@ export async function cancelPendingOrders(manager: EntityManager, ids: string[])
 
 export async function releaseExpiredOrderHolds(scope: { id?: string; eventId?: string; userId?: string }) {
     const db = await getDatabase();
-    return db.transaction(async (manager) => {
+    const count = await db.transaction(async (manager) => {
         const expired = await manager.find(Order, {
             select: { id: true },
             where: { ...scope, status: ORDER_STATUSES.PENDING, paymentSlip: IsNull(), createdAt: LessThanOrEqual(new Date(Date.now() - paymentHoldMs)) },
@@ -229,6 +240,8 @@ export async function releaseExpiredOrderHolds(scope: { id?: string; eventId?: s
         if (expired.length) await cancelPendingOrders(manager, expired.map((order) => order.id));
         return expired.length;
     });
+    if (count) await invalidateData("orders");
+    return count;
 }
 
 export async function cancelMyOrder(userId: string, id: string) {
@@ -247,6 +260,10 @@ export async function cancelMyOrder(userId: string, id: string) {
 
 export async function getMyOrders(userId: string): Promise<OrderDetail[]> {
     await releaseExpiredOrderHolds({ userId });
+    return readDataCache({ scopes: ["orders", "events"], ttl: 15 }, ["my-orders", userId], () => readMyOrders(userId));
+}
+
+async function readMyOrders(userId: string): Promise<OrderDetail[]> {
     const db = await getDatabase();
     const orders = await db.getRepository(Order).find({
         where: { userId },
@@ -258,6 +275,10 @@ export async function getMyOrders(userId: string): Promise<OrderDetail[]> {
 
 export async function getMyTickets(userId: string): Promise<TicketItem[]> {
     await releaseExpiredOrderHolds({ userId });
+    return readDataCache({ scopes: ["orders", "events"], ttl: 15 }, ["my-tickets", userId], () => readMyTickets(userId));
+}
+
+async function readMyTickets(userId: string): Promise<TicketItem[]> {
     const db = await getDatabase();
     const tickets = await db.getRepository(Ticket).createQueryBuilder("ticket")
         .leftJoinAndSelect("ticket.eventTicket", "ticketType")

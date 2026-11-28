@@ -1,5 +1,6 @@
 import "server-only";
 import type { ProductInput, StoreDetail, StoreInput, StoreSaleResult, StoreSalesSummary, StoreSellInput } from "@/lib/api-types";
+import { readDataCache } from "@/server/cache/data";
 import { getDatabase } from "@/server/database/database.souce";
 import { Events, Product, Store, User, Wallet, WalletHistory } from "@/server/database/entities";
 import { TRANSACTION_STATUSES, TRANSACTION_TYPES } from "@/server/database/enums/domain.enum";
@@ -97,10 +98,12 @@ export async function createStore(
     });
 }
 
-export async function getMyStore(user: User, storeId?: string): Promise<StoreDetail> {
+export async function getMyStore(user: User, storeId?: string, { fresh = false } = {}): Promise<StoreDetail> {
     const storeRole = user.userRoles.find((role) => role.storeId && (!storeId || role.storeId === storeId));
     if (!storeRole?.storeId) throw new ApiError("STORE_NOT_FOUND", "คุณยังไม่ได้ผูกกับร้านค้าใด", 404);
-    return getStoreDetail(storeRole.storeId);
+    const id = storeRole.storeId;
+    if (fresh) return getStoreDetail(id);
+    return readDataCache({ scopes: ["stores"], ttl: 15 }, ["store", id], () => getStoreDetail(id));
 }
 
 async function getStoreDetail(storeId: string): Promise<StoreDetail> {

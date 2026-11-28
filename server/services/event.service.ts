@@ -1,5 +1,6 @@
 import "server-only";
 import type { AdminEventSummary, EventArchiveResult, EventDetail, EventInput, EventSessionInput, EventSouvenirItem, EventSummary } from "@/lib/api-types";
+import { readDataCache } from "@/server/cache/data";
 import { getDatabase } from "@/server/database/database.souce";
 import { Events, EventSession, User } from "@/server/database/entities";
 import { ApiError } from "@/server/http/errors";
@@ -35,12 +36,15 @@ export async function getEventBySlug(slug: string): Promise<EventDetail> {
 
 export async function getEventsByIds(ids: readonly string[]): Promise<Pick<EventSummary, "id" | "slug" | "title">[]> {
     if (!ids.length) return [];
-    const db = await getDatabase();
-    const events = await db.getRepository(Events).find({
-        where: { id: In([...new Set(ids)]) },
-        select: { id: true, slug: true, title: true },
+    const eventIds = [...new Set(ids)].sort();
+    return readDataCache({ scopes: ["events"], ttl: 60 }, ["event-labels", eventIds], async () => {
+        const db = await getDatabase();
+        const events = await db.getRepository(Events).find({
+            where: { id: In(eventIds) },
+            select: { id: true, slug: true, title: true },
+        });
+        return events.map(({ id, slug, title }) => ({ id, slug, title }));
     });
-    return events.map(({ id, slug, title }) => ({ id, slug, title }));
 }
 
 export async function listManageableEvents(user: User): Promise<AdminEventSummary[]> {
@@ -51,6 +55,10 @@ export async function listManageableEvents(user: User): Promise<AdminEventSummar
     });
 
     if (!canManageAll && !eventIds.length) return [];
+    return readDataCache({ scopes: ["events"], ttl: 30 }, ["manageable-events", canManageAll ? null : eventIds.sort()], () => readManageableEvents(canManageAll, eventIds));
+}
+
+async function readManageableEvents(canManageAll: boolean, eventIds: string[]): Promise<AdminEventSummary[]> {
     const db = await getDatabase();
     const events = await db.getRepository(Events).find({
         where: canManageAll ? {} : { id: In(eventIds) },
