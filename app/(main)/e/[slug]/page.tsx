@@ -2,7 +2,7 @@ import EventClient from "@/app/(main)/e/[slug]/EventClient";
 import EventDescription from "@/app/(main)/e/[slug]/EventDescription";
 import { EventDetail } from "@/lib/api-types";
 import { ApiError } from "@/server/http/errors";
-import { getEventBySlug } from "@/server/services/event.service";
+import { getPublicEvent } from "@/server/cache/public-content";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
 
@@ -15,7 +15,7 @@ export default async function EventPage({ params }: Props) {
     const { slug } = await params;
     let event: EventDetail;
     try {
-        event = await getEventBySlug(slug);
+        event = await getPublicEvent(slug);
     } catch (err) {
         if (err instanceof ApiError && err.code === "EVENT_NOT_FOUND") {
             notFound();

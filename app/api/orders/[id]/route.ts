@@ -2,15 +2,15 @@ import { requireUser } from "@/server/auth/current-user";
 import { ApiError } from "@/server/http/errors";
 import { withHandler } from "@/server/http/handler";
 import { readJson } from "@/server/http/request";
-import { success } from "@/server/http/response";
-import { cancelMyOrder, getMyOrder, submitOrderPayment } from "@/server/services/order.service";
+import { privateSuccess as success } from "@/server/http/response";
+import { cancelMyOrder, getMyOrderForDisplay, submitOrderPayment } from "@/server/services/order.service";
 
 type Context = { params: Promise<{ id: string }> };
 
 export const GET = withHandler(async (request, { params }: Context) => {
     const user = await requireUser(request);
     const { id } = await params;
-    return success(await getMyOrder(user.id, id));
+    return success(await getMyOrderForDisplay(user.id, id));
 });
 
 export const PATCH = withHandler(async (req, { params }: Context) => {
@@ -26,4 +26,4 @@ export const PATCH = withHandler(async (req, { params }: Context) => {
         default:
             throw new ApiError("VALIDATION_ERROR", "ไม่รู้จักคำสั่งนี้", 422);
     }
-});
+}, ["orders"]);

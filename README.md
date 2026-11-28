@@ -16,6 +16,35 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
+## Redis cache
+
+เริ่ม Redis บนเครื่องด้วย Docker Compose แล้วตั้ง `REDIS_URL=redis://127.0.0.1:6380` ใน `.env.local` ก่อนเปิด `npm run dev`
+
+```bash
+docker compose -f compose.redis.yaml up -d --wait
+docker compose -f compose.redis.yaml exec redis redis-cli ping
+```
+
+| ข้อมูลที่แสดง | TTL |
+| --- | --- |
+| รายการอีเวนต์สาธารณะและ FAQ ที่เผยแพร่ | 60 วินาที |
+| รายละเอียดอีเวนต์บนหน้าสาธารณะ | 15 วินาที |
+| บัตร คำสั่งซื้อ และกระเป๋าโทเคนของบัญชี | 15 วินาที |
+| ร้านค้าและยอดขายของ Vendor | 15 วินาที |
+| ภาพรวมและรายชื่อผู้เข้าร่วมสำหรับ Staff | 10 วินาที |
+| แผง Admin เช่น อีเวนต์ ประเภทบัตร ของที่ระลึก คำสั่งซื้อ ผู้ใช้ FAQ กิจกรรมและรายงาน | 15–30 วินาที |
+| อัตราแลกโทเคนที่ใช้แสดง | 30 วินาที |
+
+ระบบล้างแคชตามกลุ่มข้อมูลหลังการเปลี่ยนแปลงสำเร็จ เช่น ซื้อบัตร อนุมัติหรือยกเลิกคำสั่งซื้อ เช็กอิน แก้บทบาท เติมโทเคน และขายสินค้า หาก Redis ขัดข้อง แอปอ่านจาก PostgreSQL และรายการแคชที่ล้างไม่สำเร็จจะหมดอายุตาม TTL เมื่อไม่มี `REDIS_URL` หน้ารายการอีเวนต์และ FAQ ยังใช้ Next.js Cache เดิม
+
+แคชส่วนตัวอยู่ฝั่งเซิร์ฟเวอร์และเข้ารหัสด้วยคีย์ที่สร้างจาก `BETTER_AUTH_SECRET` คำขอตรวจ session สิทธิ์ และขอบเขตบัญชี งาน หรือร้านก่อนใช้แคช API ส่วนตัวส่ง `Cache-Control: private, no-store` การค้นหาแบบข้อความ โปรไฟล์ หลักฐานชำระเงิน และการตรวจราคา โควตา ยอดเงิน หรือ QR ระหว่างทำธุรกรรมอ่าน PostgreSQL ทุกครั้ง
+
+แคช Staff ใช้กับ `/api/staff/overview` และ `/api/staff/attendees` ส่วนหน้าที่อ่านข้อมูลตัวอย่างในเบราว์เซอร์ยังไม่มีการอ่าน Redis
+
+บน Vercel ให้เชื่อม Redis จาก Marketplace หรือใช้ Redis ที่มีอยู่ แล้วตั้ง `REDIS_URL` เป็น URL แบบ TCP/TLS ของผู้ให้บริการ เช่น `rediss://…` ใน Environment Variables ของโปรเจกต์ เลือก Redis ในภูมิภาคเดียวกับฟังก์ชัน และแยกฐาน Redis ของ Preview ออกจาก Production เมื่อทำได้ หากต้องใช้ฐานร่วมกัน ให้ตั้ง `REDIS_CACHE_PREFIX` คนละค่าตามสภาพแวดล้อมหรือฐานข้อมูลที่แคช URL และตัวแปรเหล่านี้ใช้ฝั่งเซิร์ฟเวอร์
+
+ทดสอบการอ่านและล้างแคชด้วย `npm run test:faq` และ `npm run test:admin` โดยตั้ง `TEST_REDIS_URL=redis://127.0.0.1:6380` และให้ `TEST_DATABASE` ชี้ PostgreSQL บน localhost พร้อมชื่อฐานทดสอบที่ยังไม่มี เช่น `tuatua_faq_api_test_a1b2c3d4` หรือ `tuatua_admin_api_test_a1b2c3d4` ตามคำสั่งที่รัน
+
 ## FAQ seed
 
 ตั้ง `DATABASE` ใน `.env` ให้ชี้ฐานข้อมูลที่ต้องการ แล้วรัน:

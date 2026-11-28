@@ -2,16 +2,16 @@ import type { UserInput } from "@/lib/api-types";
 import { requireUser } from "@/server/auth/current-user";
 import { withHandler } from "@/server/http/handler";
 import { readJson } from "@/server/http/request";
-import { success } from "@/server/http/response";
-import { getMe, updateMe } from "@/server/services/auth.service";
+import { privateSuccess } from "@/server/http/response";
+import { toProfile, updateMe } from "@/server/services/auth.service";
 
 export const GET = withHandler(async (req) => {
-    const user = await requireUser(req);
-    return success(await getMe(user.id));
+    const user = await requireUser(req, { withWallet: true });
+    return privateSuccess(toProfile(user));
 });
 
 export const PATCH = withHandler(async (req) => {
     const user = await requireUser(req);
     const input = await readJson<UserInput>(req);
-    return success(await updateMe(user.id, input));
-});
+    return privateSuccess(await updateMe(user.id, input));
+}, ["users"]);

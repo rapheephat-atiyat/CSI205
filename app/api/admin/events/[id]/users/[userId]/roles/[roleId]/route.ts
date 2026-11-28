@@ -12,9 +12,9 @@ export const PATCH = withHandler(async (req, { params }: Context) => {
     const input = await readJson<{ permissions: Permission[] }>(req);
     if (!Array.isArray(input.permissions)) throw new ApiError("VALIDATION_ERROR", "กรุณาระบุรายการสิทธิ์", 422);
     return privateSuccess(await changeEventRole(id, userId, roleId, user, input.permissions));
-});
+}, ["users", "activity"]);
 export const DELETE = withHandler(async (req, { params }: Context) => {
     const { id, userId, roleId, user } = await authorizeAdminEvent(req, params, PERMISSIONS.PERMISSION_MANAGE);
     return privateSuccess(await changeEventRole(id, userId, roleId, user));
-});
+}, ["users", "activity"]);
 

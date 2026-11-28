@@ -6,6 +6,6 @@ import { getAdminOrder } from "@/server/services/admin-order.service";
 type Context = { params: Promise<{ id: string; orderId: string }> };
 export const GET = withHandler(async (req, { params }: Context) => {
     const { id, orderId } = await authorizeAdminEvent(req, params, PERMISSIONS.ORDER_REVIEW);
-    return privateSuccess(await getAdminOrder(id, orderId));
+    return privateSuccess(await getAdminOrder(id, orderId, { cached: true }));
 });
 

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { APIError, betterAuth } from "better-auth";
 import { Pool } from "pg";
 import { getDatabase } from "@/server/database/database.souce";
+import { invalidateData } from "@/server/cache/data";
 import { User, UserRole, Wallet } from "@/server/database/entities";
 import { Role } from "@/server/database/enums/role.enum";
 
@@ -137,6 +138,7 @@ function createAuth() {
                                 }),
                             );
                         });
+                        await invalidateData("users");
                     },
                 },
             },

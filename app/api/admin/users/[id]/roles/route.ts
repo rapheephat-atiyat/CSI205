@@ -11,4 +11,4 @@ export const POST = withHandler(async (req, { params }: { params: Promise<{ id: 
     await requirePermission(req, PERMISSIONS.PERMISSION_MANAGE);
     const body = await readJson<AssignUserRoleInput>(req);
     return success(await assignRoleToUser(id, body), 201);
-});
+}, ["users"]);

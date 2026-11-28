@@ -5,9 +5,10 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { after, before, test } from "node:test";
+import { Redis } from "ioredis";
 import { Pool } from "pg";
 import { DataSource } from "typeorm";
-import type { ApiResponse, EventDetail, EventSummary, FaqCategoryAdminItem, FaqCategoryItem, FaqQuestionAdminItem } from "@/lib/api-types";
+import type { ApiResponse, EventDetail, EventSummary, FaqCategoryAdminItem, FaqCategoryItem, FaqQuestionAdminItem, User as Profile } from "@/lib/api-types";
 import { createDatabaseOptions } from "../database.options";
 import { Events, User, UserRole } from "../entities";
 import { Role } from "../enums/role.enum";
@@ -19,6 +20,10 @@ const databaseUrl = new URL(process.env.TEST_DATABASE);
 const databaseName = databaseUrl.pathname.slice(1);
 assert.ok(["localhost", "127.0.0.1"].includes(databaseUrl.hostname), "FAQ tests require localhost.");
 assert.match(databaseName, /^tuatua_faq_api_test_[a-f0-9]{8}$/);
+const redisUrl = process.env.TEST_REDIS_URL;
+if (redisUrl) assert.ok(["localhost", "127.0.0.1"].includes(new URL(redisUrl).hostname), "FAQ cache tests require local Redis.");
+const redisPrefix = `tuatua:faq-test:${randomUUID()}`;
+const redis = redisUrl ? new Redis(redisUrl, { lazyConnect: true, connectTimeout: 2000, retryStrategy: () => null }) : undefined;
 const adminUrl = new URL(databaseUrl);
 adminUrl.pathname = "/postgres";
 const adminPool = new Pool({ connectionString: adminUrl.href, max: 1, connectionTimeoutMillis: 5000 });
@@ -76,6 +81,7 @@ async function signup(name: string) {
 }
 
 before(async () => {
+    await redis?.connect();
     // CREATE fails if this database exists; only a database created here is removed below.
     await adminPool.query(`CREATE DATABASE "${databaseName}"`);
     createdDatabase = true;
@@ -94,6 +100,7 @@ before(async () => {
         env: {
             ...process.env, DATABASE: databaseUrl.href, APP_URL: baseUrl, BETTER_AUTH_URL: baseUrl,
             BETTER_AUTH_SECRET: randomBytes(32).toString("hex"), NEXT_TELEMETRY_DISABLED: "1",
+            REDIS_URL: redisUrl ?? "", REDIS_CACHE_PREFIX: redisPrefix,
         },
         stdio: ["ignore", "pipe", "pipe"],
     });
@@ -128,6 +135,7 @@ before(async () => {
 }, { timeout: 180000 });
 
 after(async () => {
+    redis?.disconnect();
     if (server?.pid && server.exitCode === null) {
         if (process.platform === "win32") {
             spawnSync("taskkill", ["/PID", String(server.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
@@ -234,9 +242,19 @@ test("FAQ HTTP API with real sessions and an isolated migrated database", { time
         const item = ok(await request<FaqQuestionAdminItem>("/api/admin/faq/questions", "POST", { categoryId: publishedCategory.id, question: "Cached question", answer: "Original answer", isPublished: true }, adminCookie), 201);
         const readAnswer = async () => ok(await request<FaqCategoryItem[]>("/api/faq")).find((entry) => entry.id === publishedCategory.id)?.questions.find((entry) => entry.id === item.id)?.answer;
         assert.equal(await readAnswer(), "Original answer");
+        if (redis) {
+            const key = `${redisPrefix}:public:v1:public-faq`;
+            assert.match(await redis.get(key) ?? "", /Original answer/);
+            const ttl = await redis.ttl(key);
+            assert.ok(ttl > 0 && ttl <= 60, `Expected a bounded Redis TTL, got ${ttl}`);
+        }
         // A direct DB write bypasses invalidation, proving a repeated public read uses cache.
         await source.query("UPDATE faq_questions SET answer = $1 WHERE id = $2", ["Direct DB edit", item.id]);
         assert.equal(await readAnswer(), "Original answer");
+        if (redis) {
+            await redis.set(`${redisPrefix}:public:v1:public-faq`, "[invalid JSON", "EX", 60);
+            assert.equal(await readAnswer(), "Direct DB edit");
+        }
         ok(await request(`/api/admin/faq/questions/${item.id}`, "PATCH", { answer: "Admin published answer" }, adminCookie));
         assert.equal(await readAnswer(), "Admin published answer");
         ok(await request(`/api/admin/faq/categories/${publishedCategory.id}`, "PATCH", { isPublished: false }, adminCookie));
@@ -260,8 +278,15 @@ test("FAQ HTTP API with real sessions and an isolated migrated database", { time
         assert.deepEqual(await list(), [], "An empty catalog must not be replaced with demo events");
     });
 
-    await t.test("suspending an admin invalidates access even with an existing session", async () => {
+    await t.test("profile reads stay private and suspension blocks an existing session", async () => {
+        const profile = await request<Profile>("/api/me", "GET", undefined, adminCookie);
+        const data = ok(profile);
+        assert.equal(data.id, adminId);
+        assert.equal(data.walletBalance, "0.00");
+        assert.ok(data.roles.some(({ role }) => role === Role.ADMIN));
+        assert.equal(profile.headers.get("cache-control"), "private, no-store");
         await source.getRepository(User).update(adminId, { status: "SUSPENDED" });
         denied(await request("/api/admin/faq", "GET", undefined, adminCookie), 403, "ACCOUNT_SUSPENDED");
+        denied(await request("/api/me", "GET", undefined, adminCookie), 403, "ACCOUNT_SUSPENDED");
     });
 });

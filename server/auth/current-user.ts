@@ -20,7 +20,7 @@ export async function getCurrentUser(requestHeaders: Headers): Promise<User | nu
     return user;
 }
 
-export async function requireUser(request: Request): Promise<User> {
+export async function requireUser(request: Request, { withWallet = false } = {}): Promise<User> {
     const session = await getAuth().api.getSession({ headers: request.headers });
     if (!session) {
         throw new ApiError("UNAUTHORIZED", "กรุณาเข้าสู่ระบบ", 401);
@@ -28,7 +28,7 @@ export async function requireUser(request: Request): Promise<User> {
     const db = await getDatabase();
     const user = await db.getRepository(User).findOne({
         where: { id: session.user.id },
-        relations: { userRoles: { permissions: true } },
+        relations: { userRoles: { permissions: true }, wallet: withWallet },
     });
     if (!user || user.status !== "ACTIVE") {
         throw new ApiError("ACCOUNT_SUSPENDED", "บัญชีนี้ถูกระงับการใช้งาน", 403);
