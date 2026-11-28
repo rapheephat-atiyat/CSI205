@@ -9,4 +9,4 @@ export const POST = withHandler(async (req) => {
     const staff = await requireUser(req);
     const body = await readJson<StaffTopUpInput>(req);
     return success(await topUpStaffAttendee(staff, body));
-});
+}, ["wallet"]);

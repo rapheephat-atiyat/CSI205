@@ -4,18 +4,24 @@ import { Events, Ticket, User, Wallet } from "@/server/database/entities";
 import { TICKET_STATUSES } from "@/server/database/enums/domain.enum";
 import { PERMISSIONS } from "@/lib/permissions";
 import { hasPermission } from "@/server/auth/permission";
+import { readDataCache } from "@/server/cache/data";
 import { ApiError } from "@/server/http/errors";
 import { adjustUserWallet } from "./wallet.service";
 import type { StaffAttendeeItem, StaffOverviewData, StaffTopUpInput } from "@/lib/api-types";
 import type { FindOptionsWhere } from "typeorm";
 
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const attendeePermissions = [PERMISSIONS.TICKET_SCAN, PERMISSIONS.TOKEN_TOPUP, PERMISSIONS.TOKEN_REFUND_APPROVE];
 
 export async function getStaffEvent(staff: User): Promise<Events | null> {
-    const db = await getDatabase();
     const assignedRole = staff.userRoles.find(
-        (r) => r.eventId && r.permissions.some((p) => p.permission === PERMISSIONS.TICKET_SCAN)
+        (r) => r.eventId && !r.storeId && r.permissions.some((p) => attendeePermissions.some((permission) => permission === p.permission))
     );
+    const scope = { eventId: assignedRole?.eventId ?? undefined };
+    if (!attendeePermissions.some((permission) => hasPermission(staff, permission, scope))) {
+        throw new ApiError("FORBIDDEN", "คุณไม่มีสิทธิ์ดูข้อมูลผู้เข้าร่วม", 403);
+    }
+    const db = await getDatabase();
     const repo = db.getRepository(Events);
     if (assignedRole?.eventId) {
         return await repo.findOne({
@@ -47,6 +53,10 @@ export async function getStaffOverview(staff: User): Promise<StaffOverviewData> 
         };
     }
 
+    return readDataCache({ scopes: ["events", "orders", "users"], ttl: 10 }, ["staff-overview", staff.id, event.id, staff.name, staff.username], () => readStaffOverview(staff, event));
+}
+
+async function readStaffOverview(staff: User, event: Events): Promise<StaffOverviewData> {
     const db = await getDatabase();
     const ticketRepo = db.getRepository(Ticket);
 
@@ -121,13 +131,18 @@ export async function getStaffAttendees(
 ): Promise<StaffAttendeeItem[]> {
     const event = await getStaffEvent(staff);
     if (!event) return [];
+    if (query?.trim()) return readStaffAttendees(event.id, query, status);
+    const filter = status === "checked-in" || status === "not-arrived" ? status : undefined;
+    return readDataCache({ scopes: ["events", "orders", "users", "wallet"], ttl: 10 }, ["staff-attendees", event.id, filter], () => readStaffAttendees(event.id, undefined, filter));
+}
 
+async function readStaffAttendees(eventId: string, query?: string, status?: string): Promise<StaffAttendeeItem[]> {
     const db = await getDatabase();
     const qb = db.getRepository(Ticket)
         .createQueryBuilder("ticket")
         .leftJoinAndSelect("ticket.user", "user")
         .leftJoinAndSelect("ticket.eventTicket", "eventTicket")
-        .where("ticket.eventId = :eventId", { eventId: event.id })
+        .where("ticket.eventId = :eventId", { eventId })
         .andWhere("ticket.status IN (:...allowedStatuses)", {
             allowedStatuses: [TICKET_STATUSES.ACTIVE, TICKET_STATUSES.USED],
         });

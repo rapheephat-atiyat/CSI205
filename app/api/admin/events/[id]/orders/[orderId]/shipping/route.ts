@@ -9,5 +9,5 @@ type Context = { params: Promise<{ id: string; orderId: string }> };
 export const PATCH = withHandler(async (req, { params }: Context) => {
     const { id, orderId, user } = await authorizeAdminEvent(req, params, PERMISSIONS.ORDER_REVIEW);
     return privateSuccess(await updateAdminShipping(id, orderId, user.id, await readJson<OrderShippingUpdate>(req)));
-});
+}, ["orders", "activity"]);
 

@@ -12,4 +12,4 @@ export const POST = withHandler(async (request) => {
     const question = await createFaqQuestion(input);
     await invalidatePublicFaq();
     return success(question, 201);
-});
+}, ["faq"]);

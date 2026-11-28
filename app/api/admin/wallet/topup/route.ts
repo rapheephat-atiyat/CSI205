@@ -9,4 +9,4 @@ export const POST = withHandler(async (req) => {
     const staff = await requirePermission(req, PERMISSIONS.TOKEN_TOPUP);
     const body = await readJson<WalletTransactionInput>(req);
     return success(await adjustUserWallet(staff.id, "TOPUP", body));
-});
+}, ["wallet"]);

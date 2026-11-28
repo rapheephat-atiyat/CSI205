@@ -43,14 +43,17 @@ async function getRedis() {
     return client.status === "ready" ? client : null;
 }
 
+export function redisNamespace() {
+    return process.env.REDIS_CACHE_PREFIX?.trim() || `tuatua:${process.env.VERCEL_ENV ?? process.env.NODE_ENV}`;
+}
+
 function cacheKey(tag: string) {
-    const namespace = process.env.REDIS_CACHE_PREFIX?.trim() || `tuatua:${process.env.VERCEL_ENV ?? process.env.NODE_ENV}`;
-    return `${namespace}:public:v1:${tag}`;
+    return `${redisNamespace()}:public:v1:${tag}`;
 }
 
 let warned = false;
 
-async function tryRedis<T>(command: (redis: Redis) => Promise<T>): Promise<T | undefined> {
+export async function tryRedis<T>(command: (redis: Redis) => Promise<T>): Promise<T | undefined> {
     try {
         const redis = await getRedis();
         if (!redis) throw new Error("Redis unavailable");
@@ -58,7 +61,7 @@ async function tryRedis<T>(command: (redis: Redis) => Promise<T>): Promise<T | u
         warned = false;
         return result;
     } catch {
-        if (!warned) console.warn("Public Redis cache unavailable. Reading from PostgreSQL when needed.");
+        if (!warned) console.warn("Redis cache unavailable. Reading from PostgreSQL when needed.");
         warned = true;
         return undefined;
     }

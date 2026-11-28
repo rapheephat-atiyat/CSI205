@@ -1,6 +1,6 @@
 import { requireUser } from "@/server/auth/current-user";
 import { withHandler } from "@/server/http/handler";
-import { success } from "@/server/http/response";
+import { privateSuccess as success } from "@/server/http/response";
 import { getStaffAttendees } from "@/server/services/staff.service";
 
 export const GET = withHandler(async (req) => {

@@ -19,4 +19,4 @@ export const POST = withHandler(async (req) => {
     const event = await createEvent(input, actor.id);
     await invalidatePublicEvents();
     return success(event, 201);
-});
+}, ["events", "activity"]);

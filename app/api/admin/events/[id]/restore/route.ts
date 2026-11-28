@@ -13,4 +13,4 @@ export const POST = withHandler(async (request, { params }: Context) => {
     const result = await setEventArchived(id, false, actor.id);
     await invalidatePublicEvents();
     return success(result);
-});
+}, ["events", "activity"]);

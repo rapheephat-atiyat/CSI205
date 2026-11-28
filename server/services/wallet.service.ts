@@ -1,6 +1,7 @@
 import "server-only";
 import type { WalletDetail, WalletHistoryItem, WalletTransactionInput } from "@/lib/api-types";
 import { calculateTopUpBaht } from "@/lib/token-pricing";
+import { readDataCache } from "@/server/cache/data";
 import { getDatabase } from "@/server/database/database.souce";
 import { User, Wallet, WalletHistory } from "@/server/database/entities";
 import { TOKEN_PRICING_ID, TokenPricing } from "@/server/database/entities/TokenPricing";
@@ -10,6 +11,10 @@ import type { EntityManager } from "typeorm";
 import { readMoney } from "./money";
 
 export async function getUserWallet(userId: string): Promise<WalletDetail> {
+    return readDataCache({ scopes: ["wallet"], ttl: 15 }, ["wallet", userId], () => readUserWallet(userId));
+}
+
+async function readUserWallet(userId: string): Promise<WalletDetail> {
     const db = await getDatabase();
     const walletRepo = db.getRepository(Wallet);
     let wallet = await walletRepo.findOne({
@@ -68,7 +73,7 @@ export async function adjustUserWallet(
         });
     });
 
-    return getUserWallet(input.userId);
+    return readUserWallet(input.userId);
 }
 
 export async function awardTicketTokens(
