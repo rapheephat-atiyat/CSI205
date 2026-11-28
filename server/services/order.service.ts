@@ -1,7 +1,8 @@
 import "server-only";
 import type { CreateOrderInput, OrderDetail, TicketItem } from "@/lib/api-types";
+import { getBookingDays } from "@/lib/booking-days";
 import { getDatabase } from "@/server/database/database.souce";
-import { Events, EventTicket, Order, OrderShipping, Ticket, User } from "@/server/database/entities";
+import { Events, EventSession, EventTicket, Order, OrderShipping, Ticket, User } from "@/server/database/entities";
 import { DELIVERY_METHODS, ORDER_STATUSES, TICKET_STATUSES } from "@/server/database/enums/domain.enum";
 import { ApiError } from "@/server/http/errors";
 import { In, IsNull, LessThanOrEqual, type EntityManager } from "typeorm";
@@ -9,6 +10,7 @@ import { invalidOrder, priceSouvenirs, validateAttendee, validatePaymentSlip, va
 import { hasCheckoutPromptPay } from "@/server/services/checkout-payment";
 import { getEventSouvenirs } from "./event-souvenirs";
 import { toTicketItem } from "./ticket.service";
+import { awardTicketTokens } from "./wallet.service";
 
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const orderRelations = { shipping: true, tickets: { eventTicket: true } } as const;
@@ -44,16 +46,32 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
 
     const orderId = await db.transaction(async (manager) => {
         // ถ้ากดส่งซ้ำด้วยรหัสเดิม ให้เปิดออเดอร์ที่สร้างไว้แล้ว
-        await manager.findOne(User, { where: { id: userId }, lock: { mode: "pessimistic_write" } });
+        await manager.findOne(User, { where: { id: userId }, lock: { mode: "for_no_key_update" } });
         const existingOrder = await manager.findOneBy(Order, { id: requestId, userId });
         if (existingOrder) return existingOrder.id;
 
-        const event = await manager.findOneBy(Events, { id: input.eventId });
+        const event = await manager.findOne(Events, {
+            where: { id: input.eventId },
+            lock: { mode: "pessimistic_read" },
+        });
         if (!event) throw new ApiError("EVENT_NOT_FOUND", "ไม่พบงานที่ต้องการ", 404);
+        if (event.archivedAt) throw new ApiError("EVENT_ARCHIVED", "งานนี้จัดเก็บแล้วและไม่รับจองเพิ่ม", 409);
         const now = Date.now();
         if (now < event.buyAt.getTime() || now >= event.buyEndAt.getTime()) {
             throw new ApiError("SALES_CLOSED", "ขณะนี้อยู่นอกช่วงจำหน่ายบัตร", 409);
         }
+        const sessions = await manager.find(EventSession, {
+            where: { eventId: event.id },
+            select: { startsAt: true },
+        });
+        const days = getBookingDays(sessions);
+        if (input.attendanceDate != null && !days.some(({ date }) => date === input.attendanceDate)) {
+            throw new ApiError("EVENT_DATE_UNAVAILABLE", "วันที่เลือกไม่อยู่ในกำหนดการ กรุณาเลือกวันเข้าร่วมใหม่", 409);
+        }
+        if (input.attendanceDate == null && days.length > 1) {
+            throw new ApiError("EVENT_DATE_REQUIRED", "กรุณาเลือกวันเข้าร่วมก่อนสั่งซื้อบัตร", 422);
+        }
+        const attendanceDate = input.attendanceDate ?? days[0]?.date ?? null;
         const totalTickets = ticketChoices.reduce((total, choice) => total + choice.quantity, 0);
         if (totalTickets < event.minTicketQTY || totalTickets > event.maxTicketQTY) {
             invalidOrder(`กรุณาเลือกบัตรระหว่าง ${event.minTicketQTY} ถึง ${event.maxTicketQTY} ใบ`);
@@ -85,7 +103,7 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
             return { ticketType, attendees };
         });
 
-        const souvenirItems = priceSouvenirs(input.souvenirItems, eventSouvenirs);
+        const souvenirItems = priceSouvenirs(input.souvenirItems, eventSouvenirs, ticketTypeIds);
         const orderHasSouvenirs = souvenirItems.length > 0
             || bookedTicketTypes.some(({ attendees }) => attendees.some((attendee) => attendee.souvenirItems.length > 0));
         const wantsShipping = input.deliveryMethod === DELIVERY_METHODS.SHIPPING;
@@ -121,6 +139,7 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
             orderNo: `ORD-${crypto.randomUUID().toUpperCase()}`,
             userId,
             eventId: event.id,
+            attendanceDate,
             total: (totalSatang / 100).toFixed(2),
             status: isFree ? ORDER_STATUSES.PAID : ORDER_STATUSES.PENDING,
             paymentSlip: null,
@@ -145,6 +164,7 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
                     eventTicketId: ticketType.id,
                     userId,
                     unitPrice: ticketType.price,
+                    tokenReward: ticketType.tokenReward,
                     ticketCode: `TKT-${crypto.randomUUID().toUpperCase()}`,
                     qrToken: crypto.randomUUID(),
                     status: isFree ? TICKET_STATUSES.ACTIVE : TICKET_STATUSES.PENDING,
@@ -153,6 +173,7 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
         }
         await manager.save(ticketTypes);
         await manager.save(tickets);
+        if (isFree) await awardTicketTokens(manager, userId, order.id, tickets);
         return order.id;
     });
 
@@ -238,12 +259,29 @@ export async function getMyOrders(userId: string): Promise<OrderDetail[]> {
 export async function getMyTickets(userId: string): Promise<TicketItem[]> {
     await releaseExpiredOrderHolds({ userId });
     const db = await getDatabase();
-    const tickets = await db.getRepository(Ticket).find({
-        where: { userId },
-        relations: { eventTicket: true },
-        order: { createdAt: "DESC" },
-    });
-    return tickets.map(toTicketItem);
+    const tickets = await db.getRepository(Ticket).createQueryBuilder("ticket")
+        .leftJoinAndSelect("ticket.eventTicket", "ticketType")
+        .leftJoin("ticket.order", "booking")
+        .addSelect(["booking.id", "booking.attendanceDate"])
+        .where("ticket.userId = :userId", { userId })
+        .orderBy("ticket.createdAt", "DESC")
+        .getMany();
+    const legacyEventIds = [...new Set(tickets.filter((ticket) => !ticket.order?.attendanceDate).map(({ eventId }) => eventId))];
+    const singleDatesByEvent = new Map<string, string>();
+    if (legacyEventIds.length) {
+        const sessions = await db.getRepository(EventSession).find({
+            where: { eventId: In(legacyEventIds) },
+            select: { eventId: true, startsAt: true },
+        });
+        for (const [eventId, eventSessions] of Map.groupBy(sessions, ({ eventId }) => eventId)) {
+            const days = getBookingDays(eventSessions);
+            if (days.length === 1) singleDatesByEvent.set(eventId, days[0].date);
+        }
+    }
+    return tickets.map((ticket) => ({
+        ...toTicketItem(ticket),
+        attendanceDate: ticket.order?.attendanceDate ?? singleDatesByEvent.get(ticket.eventId) ?? null,
+    }));
 }
 
 export function toOrderDetail(order: Order): OrderDetail {
@@ -254,6 +292,7 @@ export function toOrderDetail(order: Order): OrderDetail {
         orderNo: order.orderNo,
         userId: order.userId,
         eventId: order.eventId,
+        attendanceDate: order.attendanceDate,
         total: order.total,
         status: order.status,
         paymentSlip: order.paymentSlip?.startsWith("data:") ? null : order.paymentSlip,

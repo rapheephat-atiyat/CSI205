@@ -23,6 +23,9 @@ export type EventSummary = {
     buyEndAt: string;
 };
 
+export type AdminEventSummary = EventSummary & { archivedAt: string | null };
+export type EventArchiveResult = Pick<AdminEventSummary, "id" | "archivedAt">;
+
 export type EventSouvenirItem = {
     id: string;
     name: string;
@@ -67,7 +70,7 @@ export type EventSessionInput = {
     endsAt?: string | null;
 };
 
-export type EventDetail = EventSummary & {
+export type EventDetail = AdminEventSummary & {
     souvenirs: EventSouvenirItem[];
     banner: string;
     description: string;
@@ -163,6 +166,7 @@ export type EventTicketItem = {
     name: string;
     description: string | null;
     price: string;
+    tokenReward: number;
     quota: number;
     sold: number;
     minTicketQTY: number;
@@ -179,6 +183,7 @@ export type EventTicketInput = {
     description?: string | null;
     /** ราคาเป็นบาท เช่น "500.00" หรือ "0.00" สำหรับบัตรฟรี */
     price: string;
+    tokenReward?: number;
     quota: number;
     minTicketQTY?: number;
     maxTicketQTY?: number;
@@ -233,12 +238,14 @@ export type TicketSouvenir = SouvenirSelection & { name: string; claimedAt?: str
 export type TicketItem = {
     id: string;
     orderId: string;
+    attendanceDate?: string | null;
     eventId: string;
     eventTicketId: string;
     ticketTypeName?: string;
     userId: string;
     unitPrice: string;
     ticketCode: string;
+    tokenReward: number;
     qrToken: string;
     status: TicketStatus;
     firstName: string | null;
@@ -258,6 +265,7 @@ export type OrderDetail = {
     orderNo: string;
     userId: string;
     eventId: string;
+    attendanceDate: string | null;
     total: string;
     status: OrderStatus;
     paymentSlip: string | null;
@@ -288,6 +296,8 @@ export type CreateOrderInput = {
     /** สร้างด้วย crypto.randomUUID() แล้วใช้ค่าเดิมถ้าต้องลองส่งออเดอร์เดิมอีกครั้ง */
     requestId: string;
     eventId: string;
+    /** วันที่เข้าร่วมตามเวลาไทย (YYYY-MM-DD) ต้องเลือกเมื่อมีกำหนดการหลายวัน */
+    attendanceDate?: string | null;
     items: OrderSelection[];
     deliveryMethod: DeliveryMethod;
     /** ต้องส่งที่อยู่เมื่อเลือก deliveryMethod เป็น "SHIPPING" */
@@ -298,6 +308,47 @@ export type CreateOrderInput = {
 
 export type ScanTicketInput = {
     qrToken: string;
+    action?: "in" | "out";
+};
+
+export type StaffAttendeeItem = {
+    id: string;
+    name: string;
+    ticketId: string;
+    ticketType: string;
+    status: "not-arrived" | "checked-in" | "checked-out";
+    tokens: number;
+    userId: string;
+    lastActionAt?: string;
+    phone?: string;
+    email?: string;
+};
+
+export type StaffOverviewData = {
+    total: number;
+    checkedIn: number;
+    checkedOut: number;
+    waiting: number;
+    eventInfo: {
+        id?: string;
+        name: string;
+        date: string;
+        capacity: number;
+    };
+    recentScans: {
+        id: string;
+        time: string;
+        attendeeName: string;
+        ticketId: string;
+        action: "in" | "out";
+        outcome: "checked-in" | "checked-out" | "expired" | "duplicate" | "invalid";
+    }[];
+    staffProfile?: {
+        name: string;
+        role: string;
+        topUpQuotaTotal: number;
+        topUpQuotaUsed: number;
+    };
 };
 
 export type ProductItem = {
@@ -339,6 +390,10 @@ export type StoreInput = {
     thumbnail?: string | null;
 };
 
+export type AdminStoreCreateInput = Omit<StoreInput, "eventId"> & {
+    product?: Pick<ProductInput, "title" | "price" | "images">;
+};
+
 export type StoreSellInput = {
     /** id ของบัญชีผู้ซื้อที่อ่านได้จากข้อมูลผู้ใช้ */
     customerUserId: string;
@@ -353,6 +408,8 @@ export type WalletHistoryItem = {
     type: TransactionType;
     status: TransactionStatus;
     amount: string;
+    bahtPerToken: string | null;
+    bahtAmount: string | null;
     before: string;
     after: string;
     ref: string | null;
@@ -373,14 +430,37 @@ export type WalletDetail = {
 export type WalletTransactionInput = {
     /** id ของบัญชีเจ้าของกระเป๋า */
     userId: string;
-    /** ยอดที่เติมหรือคืน เช่น "500.00" */
+    /** จำนวน Token ที่เติมหรือคืน เช่น "500.00" */
     amount: string;
     note?: string | null;
+    expectedBahtPerToken?: string;
+};
+
+export type TokenRate = { bahtPerToken: string };
+
+export type StaffTopUpInput = {
+    attendeeId: string;
+    amount: number;
+    note?: string;
+    expectedBahtPerToken?: string;
 };
 
 export type StoreSaleResult = {
     storeBalance: string;
     customerBalance: string;
+};
+
+export type StoreSalesSummary = {
+    todaySales: number;
+    todayTransactions: number;
+    weeklySales: number;
+    dailySales: { date: string; label: string; sales: number }[];
+    recentTransactions: {
+        id: string;
+        customerName: string | null;
+        amount: number;
+        createdAt: string;
+    }[];
 };
 
 export type OverviewReport = {

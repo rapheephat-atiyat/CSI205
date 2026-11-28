@@ -1,6 +1,8 @@
 import type {
+    AdminEventSummary,
+    EventArchiveResult,
     AdminActivityItem, AdminExportReport, AdminOrderDetail, AdminOrderFilters, AdminOrderSummary,
-    AdminStore, AdminUser, EventOverviewReport, OrderReviewInput, OrderShippingUpdate, Paginated,
+    AdminStore, AdminStoreCreateInput, AdminUser, EventOverviewReport, OrderReviewInput, OrderShippingUpdate, Paginated,
     ApiResponse,
     AssignUserRoleInput,
     CreateOrderInput,
@@ -20,11 +22,16 @@ import type {
     OverviewReport,
     ProductInput,
     ScanTicketInput,
+    StaffAttendeeItem,
+    StaffOverviewData,
+    StaffTopUpInput,
     StoreDetail,
+    StoreSalesSummary,
     StoreInput,
     StoreSaleResult,
     StoreSellInput,
     TicketItem,
+    TokenRate,
     User as Profile,
     UserInput,
     UpdateFaqCategoryInput,
@@ -123,7 +130,7 @@ export const api = {
          * ดูเฉพาะงานที่บัญชีนี้มีสิทธิ์แก้ไข
          * @returns รายการข้อมูลย่อของงานที่จัดการได้
          */
-        listManageable: () => request<EventSummary[]>("/api/admin/events"),
+        listManageable: () => request<AdminEventSummary[]>("/api/admin/events"),
 
         /**
          * อ่านรายละเอียดงานด้วย ID ตอนจัดการงาน
@@ -149,11 +156,10 @@ export const api = {
         update: (eventId: string, input: Partial<EventInput>) => request<EventDetail>(eventPath(eventId), "PATCH", input),
 
         /**
-         * ลบงานที่ยังไม่มีออเดอร์หรือร้านค้า ต้องมีสิทธิ์สร้างงาน
-         * @param eventId ค่า id ของงาน
-         * @returns { id } ของงานที่ลบ
+         * จัดเก็บงานและปิดรับจองใหม่ ต้องมีสิทธิ์สร้างงาน
          */
-        drop: (eventId: string) => request<{ id: string }>(eventPath(eventId), "DELETE"),
+        archive: (eventId: string) => request<EventArchiveResult>(eventPath(eventId), "DELETE"),
+        restore: (eventId: string) => request<EventArchiveResult>(`${eventPath(eventId)}/restore`, "POST"),
 
         tickets: {
             /**
@@ -298,11 +304,36 @@ export const api = {
 
     tickets: {
         /**
-         * เช็กอินจาก QR ของบัตร ต้องมีสิทธิ์สแกนในงานนั้น
-         * @param input ส่ง { qrToken } ที่อ่านจากบัตร
+         * เช็กอินจาก QR หรือรหัสของบัตร ต้องมีสิทธิ์สแกนในงานนั้น
+         * @param input ส่ง { qrToken, action } ที่อ่านจากบัตร
          * @returns บัตรพร้อมสถานะ USED และเวลาเช็กอิน
          */
         scan: (input: ScanTicketInput) => request<TicketItem>("/api/tickets/scan", "POST", input),
+    },
+
+    staff: {
+        /**
+         * ข้อมูลภาพรวมงานและสถิติสำหรับเจ้าหน้าที่
+         */
+        overview: () => request<StaffOverviewData>("/api/staff/overview"),
+
+        /**
+         * รายชื่อผู้เข้าร่วมสำหรับเจ้าหน้าที่ พร้อมค้นหาและกรอง
+         */
+        attendees: (params?: { q?: string; status?: string }) => {
+            const query = new URLSearchParams();
+            if (params?.q) query.set("q", params.q);
+            if (params?.status) query.set("status", params.status);
+            const qs = query.toString();
+            return request<StaffAttendeeItem[]>(`/api/staff/attendees${qs ? `?${qs}` : ""}`);
+        },
+
+        /**
+         * เติม Token หน้างานโดยเจ้าหน้าที่
+         */
+        topUp: (input: StaffTopUpInput) =>
+            request<{ name: string; ticketCode: string | null; amount: number; balance: number }>("/api/staff/top-up", "POST", input),
+        tokenRate: () => request<TokenRate>("/api/staff/token-rate"),
     },
 
     store: {
@@ -340,9 +371,12 @@ export const api = {
          */
         sell: (input: StoreSellInput, storeId?: string) =>
             request<StoreSaleResult>(withStoreId("/api/store/sell", storeId), "POST", input),
+        sales: (storeId: string) =>
+            request<StoreSalesSummary>(withStoreId("/api/store/sales", storeId)),
     },
 
     admin: {
+        updateTokenRate: (input: TokenRate) => request<TokenRate>("/api/admin/wallet/rate", "PATCH", input),
         eventOverview: (eventId: string) => request<EventOverviewReport>(`${eventPath(eventId)}/overview`),
         activities: (eventId: string) => request<AdminActivityItem[]>(`${eventPath(eventId)}/activities`),
         exportReport: (eventId: string) => request<AdminExportReport>(`${eventPath(eventId)}/reports`),
@@ -359,7 +393,7 @@ export const api = {
         },
         stores: {
             list: (eventId: string) => request<AdminStore[]>(`${eventPath(eventId)}/stores`),
-            create: (eventId: string, input: Omit<StoreInput, "eventId">) => request<StoreDetail>(`${eventPath(eventId)}/stores`, "POST", input),
+            create: (eventId: string, input: AdminStoreCreateInput) => request<StoreDetail>(`${eventPath(eventId)}/stores`, "POST", input),
             update: (eventId: string, storeId: string, input: Partial<StoreInput>) => request<AdminStore>(`${eventPath(eventId)}/stores/${encodeURIComponent(storeId)}`, "PATCH", input),
             delete: (eventId: string, storeId: string) => request<{ id: string }>(`${eventPath(eventId)}/stores/${encodeURIComponent(storeId)}`, "DELETE"),
         },
