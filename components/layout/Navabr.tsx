@@ -35,6 +35,7 @@ export default function Navabr() {
     const router = useRouter();
     const { data: session, isPending } = authClient.useSession();
     const [mobileOpen, setMobileOpen] = useState<boolean>(false);
+    const [accountOpen, setAccountOpen] = useState(false);
     const [isSigningOut, setIsSigningOut] = useState(false);
     const [profile, setProfile] = useState<Pick<UserProfile, "id" | "roles"> | null>(null);
     const isActive = (href: string) => pathname === href || (href !== "/" && pathname.startsWith(`${href}/`));
@@ -45,13 +46,13 @@ export default function Navabr() {
     const init = displayName.trim().charAt(0).toUpperCase();
 
     useEffect(() => {
-        if (isPending || !userId) return;
+        if (isPending || !userId || !(accountOpen || mobileOpen)) return;
         let active = true;
         void api.me.get().then((result) => {
             if (active) setProfile(result.success ? result.data : null);
         });
         return () => { active = false; };
-    }, [isPending, userId]);
+    }, [accountOpen, isPending, mobileOpen, userId]);
 
     const portalLinks = !isPending && userId && profile?.id === userId
         ? PORTAL_LINKS.filter((portal) => profile.roles.some((assignment) => assignment.role === portal.role))
@@ -65,6 +66,7 @@ export default function Navabr() {
                 fetchOptions: {
                     onSuccess: () => {
                         setMobileOpen(false);
+                        setAccountOpen(false);
                         const protectedPrefixes = ["/profile", "/account", "/admin", "/vendor", "/checkout"];
                         if (protectedPrefixes.some((p) => pathname.startsWith(p))) {
                             router.replace("/");
@@ -110,7 +112,7 @@ export default function Navabr() {
                         {isPending ? (
                             <Skeleton className="h-10 w-28 rounded-lg" />
                         ) : user ? (
-                            <DropdownMenu>
+                            <DropdownMenu open={accountOpen} onOpenChange={setAccountOpen}>
                                 <DropdownMenuTrigger asChild>
                                     <Button
                                         variant="outline"

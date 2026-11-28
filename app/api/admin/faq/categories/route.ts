@@ -10,6 +10,6 @@ export const POST = withHandler(async (request) => {
     await requireAdmin(request);
     const input = await readJson<FaqCategoryInput>(request);
     const category = await createFaqCategory(input);
-    invalidatePublicFaq();
+    await invalidatePublicFaq();
     return success(category, 201);
 });
