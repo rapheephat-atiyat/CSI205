@@ -2,6 +2,7 @@ import "reflect-metadata";
 import { hashPassword } from "better-auth/crypto";
 import { In, type EntityManager } from "typeorm";
 import type { EventSummary, OrderSouvenirItem, TicketSouvenir } from "@/lib/api-types";
+import { demoAccountPassword } from "@/lib/demo-accounts";
 import { FALLBACK_EVENTS } from "@/lib/events-mock";
 import { calculateTopUpBaht } from "@/lib/token-pricing";
 import migrationDataSource from "./data-source.cli";
@@ -688,7 +689,7 @@ async function runSeed() {
         }
 
         console.log("🌱 กำลังสร้างข้อมูล Mockup (Seed Data)...");
-        const passwordHash = await hashPassword("password123");
+        const passwordHash = await hashPassword(demoAccountPassword);
         const seededAt = new Date();
         const salesStart = new Date(seededAt.getTime() - 7 * dayMs);
         const salesEnd = new Date(seededAt.getTime() + 30 * dayMs);
@@ -713,7 +714,7 @@ async function runSeed() {
         await migrationDataSource.transaction(async (manager) => {
             await manager.update(TokenPricing, { id: TOKEN_PRICING_ID }, { bahtPerToken: demoBahtPerToken });
             // ==========================================
-            // 1. สร้าง Users & Accounts (รหัสผ่านทุกคนคือ: password123)
+            // 1. สร้าง Users & Accounts สำหรับ demo
             // ==========================================
             const originalUsers = [
                 {
@@ -1367,7 +1368,7 @@ async function runSeed() {
 
         console.log("✅ สร้างข้อมูล Mockup สำเร็จครบทุกตาราง!");
         console.log("--------------------------------------------------");
-        console.log("🔑 บัญชีทดสอบ (รหัสผ่านทุกบัญชีคือ: password123)");
+        console.log(`🔑 บัญชีทดสอบ (รหัสผ่านทุกบัญชีคือ: ${demoAccountPassword})`);
         console.log("   - Admin   : admin@tuatua.com");
         console.log("   - Vendor 1: vendor1@tuatua.com (ร้านอาม่าหม่าล่า)");
         console.log("   - Vendor 2: vendor2@tuatua.com (ร้านชื่นใจ Craft Soda)");
