@@ -7,6 +7,7 @@ import { getDatabase } from "@/server/database/database.souce";
 import { invalidateData } from "@/server/cache/data";
 import { User, UserRole, Wallet } from "@/server/database/entities";
 import { Role } from "@/server/database/enums/role.enum";
+import { getPostgresConnection } from "@/server/database/postgres-connection";
 
 function normalizeOptionalText(value: unknown): string | null | undefined {
     if (typeof value !== "string") return undefined;
@@ -41,7 +42,7 @@ function createAuth() {
         trustedOrigins: [new URL(BETTER_AUTH_URL).origin],
 
         database: new Pool({
-            connectionString: DATABASE,
+            ...getPostgresConnection(DATABASE),
             max: 3,
             connectionTimeoutMillis: 10_000,
             idleTimeoutMillis: 30_000,

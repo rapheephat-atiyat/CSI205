@@ -1,6 +1,7 @@
 import type { DataSourceOptions } from "typeorm";
 import pg from "pg";
 import { databaseEntities } from "./entities";
+import { getPostgresConnection } from "./postgres-connection";
 
 type PostgresOptions = Extract<DataSourceOptions, { type: "postgres" }>;
 
@@ -9,10 +10,12 @@ export function createDatabaseOptions(databaseUrl: string): PostgresOptions {
         throw new Error("A database connection URL is required.");
     }
 
+    const { connectionString, ssl } = getPostgresConnection(databaseUrl);
     return {
         type: "postgres",
         driver: pg,
-        url: databaseUrl,
+        url: connectionString,
+        ssl,
         schema: "public",
         entities: databaseEntities,
         uuidExtension: "pgcrypto",
