@@ -26,4 +26,4 @@ export const PATCH = withHandler(async (req, { params }: Context) => {
         default:
             throw new ApiError("VALIDATION_ERROR", "ไม่รู้จักคำสั่งนี้", 422);
     }
-}, ["orders"]);
+});

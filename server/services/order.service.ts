@@ -1,7 +1,7 @@
 import "server-only";
 import type { CreateOrderInput, OrderDetail, TicketItem } from "@/lib/api-types";
 import { getBookingDays } from "@/lib/booking-days";
-import { invalidateData, readDataCache } from "@/server/cache/data";
+import { accountOrderScope, invalidateData, readDataCache } from "@/server/cache/data";
 import { getDatabase } from "@/server/database/database.souce";
 import { Events, EventSession, EventTicket, Order, OrderShipping, Ticket, User } from "@/server/database/entities";
 import { DELIVERY_METHODS, ORDER_STATUSES, TICKET_STATUSES } from "@/server/database/enums/domain.enum";
@@ -178,6 +178,7 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
         return order.id;
     });
 
+    await invalidateData("orders", "wallet", accountOrderScope(userId));
     return getMyOrder(userId, orderId);
 }
 
@@ -214,6 +215,7 @@ export async function submitOrderPayment(userId: string, id: string, proof: unkn
         }
         await manager.update(Order, { id }, { paymentSlip });
     });
+    await invalidateData("orders", accountOrderScope(userId));
     return getMyOrder(userId, id);
 }
 
@@ -230,18 +232,18 @@ export async function cancelPendingOrders(manager: EntityManager, ids: string[])
 
 export async function releaseExpiredOrderHolds(scope: { id?: string; eventId?: string; userId?: string }) {
     const db = await getDatabase();
-    const count = await db.transaction(async (manager) => {
+    const expired = await db.transaction(async (manager) => {
         const expired = await manager.find(Order, {
-            select: { id: true },
+            select: { id: true, userId: true },
             where: { ...scope, status: ORDER_STATUSES.PENDING, paymentSlip: IsNull(), createdAt: LessThanOrEqual(new Date(Date.now() - paymentHoldMs)) },
             order: { id: "ASC" },
             lock: { mode: "pessimistic_write" },
         });
         if (expired.length) await cancelPendingOrders(manager, expired.map((order) => order.id));
-        return expired.length;
+        return expired;
     });
-    if (count) await invalidateData("orders");
-    return count;
+    if (expired.length) await invalidateData("orders", ...new Set(expired.map((order) => accountOrderScope(order.userId))));
+    return expired.length;
 }
 
 export async function cancelMyOrder(userId: string, id: string) {
@@ -256,26 +258,59 @@ export async function cancelMyOrder(userId: string, id: string) {
         }
         await cancelPendingOrders(manager, [id]);
     });
+    await invalidateData("orders", accountOrderScope(userId));
 }
 
 export async function getMyOrders(userId: string): Promise<OrderDetail[]> {
+    return readAccountOrderData(userId, "my-orders", readMyOrders);
+}
+
+async function readAccountOrderData<T>(userId: string, kind: "my-orders" | "my-tickets", read: (ownerId: string) => Promise<T[]>) {
+    const getSnapshot = () => readDataCache({ scopes: [accountOrderScope(userId), "events"], ttl: 10 * 60 }, [kind, userId], async () => {
+        const db = await getDatabase();
+        const [items, nextHold] = await Promise.all([
+            read(userId),
+            db.getRepository(Order).findOne({
+                select: { id: true, createdAt: true },
+                where: { userId, status: ORDER_STATUSES.PENDING, paymentSlip: IsNull() },
+                order: { createdAt: "ASC" },
+            }),
+        ]);
+        return { items, nextPaymentDueAt: nextHold ? nextHold.createdAt.getTime() + paymentHoldMs : null };
+    });
+
+    const snapshot = await getSnapshot();
+    if (snapshot.nextPaymentDueAt === null || snapshot.nextPaymentDueAt > Date.now()) return snapshot.items;
+
     await releaseExpiredOrderHolds({ userId });
-    return readDataCache({ scopes: ["orders", "events"], ttl: 15 }, ["my-orders", userId], () => readMyOrders(userId));
+    const refreshed = await getSnapshot();
+    // Use the database if a failed Redis invalidation left the expired snapshot in place.
+    if (refreshed.nextPaymentDueAt !== null && refreshed.nextPaymentDueAt <= Date.now()) return read(userId);
+    return refreshed.items;
 }
 
 async function readMyOrders(userId: string): Promise<OrderDetail[]> {
     const db = await getDatabase();
-    const orders = await db.getRepository(Order).find({
-        where: { userId },
-        relations: orderRelations,
-        order: { createdAt: "DESC" },
-    });
-    return orders.map(toOrderDetail);
+    const { entities, raw } = await db.getRepository(Order).createQueryBuilder("booking")
+        .select([
+            "booking.id", "booking.orderNo", "booking.userId", "booking.eventId", "booking.attendanceDate",
+            "booking.total", "booking.status", "booking.paidAt", "booking.deliveryMethod", "booking.shippingFee",
+            "booking.souvenirItems", "booking.createdAt", "booking.updatedAt",
+        ])
+        .leftJoinAndSelect("booking.shipping", "shipping")
+        .leftJoinAndSelect("booking.tickets", "ticket")
+        .leftJoinAndSelect("ticket.eventTicket", "ticketType")
+        .addSelect("booking.id", "display_order_id")
+        .addSelect("CASE WHEN booking.paymentSlip LIKE 'data:%' THEN 'data:' ELSE booking.paymentSlip END", "display_slip")
+        .where("booking.userId = :userId", { userId })
+        .orderBy("booking.createdAt", "DESC")
+        .getRawAndEntities<{ display_order_id: string; display_slip: string | null }>();
+    const slips = new Map(raw.map((row) => [row.display_order_id, row.display_slip]));
+    return entities.map((order) => toOrderDetail(order, slips.get(order.id) ?? null));
 }
 
 export async function getMyTickets(userId: string): Promise<TicketItem[]> {
-    await releaseExpiredOrderHolds({ userId });
-    return readDataCache({ scopes: ["orders", "events"], ttl: 15 }, ["my-tickets", userId], () => readMyTickets(userId));
+    return readAccountOrderData(userId, "my-tickets", readMyTickets);
 }
 
 async function readMyTickets(userId: string): Promise<TicketItem[]> {
@@ -305,9 +340,9 @@ async function readMyTickets(userId: string): Promise<TicketItem[]> {
     }));
 }
 
-export function toOrderDetail(order: Order): OrderDetail {
+export function toOrderDetail(order: Order, paymentSlip = order.paymentSlip): OrderDetail {
     const shipping = order.shipping;
-    const waitingForPayment = order.status === ORDER_STATUSES.PENDING && !order.paymentSlip;
+    const waitingForPayment = order.status === ORDER_STATUSES.PENDING && !paymentSlip;
     return {
         id: order.id,
         orderNo: order.orderNo,
@@ -316,8 +351,8 @@ export function toOrderDetail(order: Order): OrderDetail {
         attendanceDate: order.attendanceDate,
         total: order.total,
         status: order.status,
-        paymentSlip: order.paymentSlip?.startsWith("data:") ? null : order.paymentSlip,
-        hasPaymentSlip: Boolean(order.paymentSlip),
+        paymentSlip: paymentSlip?.startsWith("data:") ? null : paymentSlip,
+        hasPaymentSlip: Boolean(paymentSlip),
         paymentDueAt: waitingForPayment
             ? new Date(order.createdAt.getTime() + paymentHoldMs).toISOString()
             : undefined,

@@ -8,6 +8,8 @@ import { souvenirVariantKey } from "@/lib/souvenirs";
 import { cn } from "cn";
 import { CloudOff, ReceiptText } from "lucide-react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import type { MouseEvent } from "react";
 
 const filters = [
     { value: "", label: "ทั้งหมด" },
@@ -17,21 +19,34 @@ const filters = [
 ];
 
 
-const orderStatus = (order: OrderDetail) => {
-    if (order.status === "PAID") return "ชำระแล้ว";
-    if (order.status === "CANCELLED") return "ยกเลิกแล้ว";
-    return order.hasPaymentSlip || order.paymentSlip ? "รอตรวจสอบ" : "รอชำระเงิน";
+type OrderHistoryItem = Pick<OrderDetail, "id" | "orderNo" | "eventId" | "status" | "hasPaymentSlip" | "attendanceDate" | "createdAt" | "total" | "souvenirItems" | "deliveryMethod"> & {
+    tickets: Pick<OrderDetail["tickets"][number], "id" | "ticketTypeName" | "firstName" | "lastName" | "unitPrice">[];
+    shipping: Pick<NonNullable<OrderDetail["shipping"]>, "recipientName" | "trackingNumber"> | null;
 };
 
-export default function Content({ filter, orders, events }: {
-    filter: string;
-    orders: OrderDetail[];
+const filterHref = (filter: string) => filter ? `/account/orders?status=${filter}` : "/account/orders";
+
+const orderStatus = (order: OrderHistoryItem) => {
+    if (order.status === "PAID") return "ชำระแล้ว";
+    if (order.status === "CANCELLED") return "ยกเลิกแล้ว";
+    return order.hasPaymentSlip ? "รอตรวจสอบ" : "รอชำระเงิน";
+};
+
+export default function Content({ orders, events }: {
+    orders: OrderHistoryItem[];
     events: Pick<EventSummary, "id" | "slug" | "title">[];
 }) {
 
-    const visibleOrders = filter ? orders.filter((or) => or.status == filter) : orders;
+    const status = useSearchParams().get("status");
+    const filter = filters.find(({ value }) => value === status)?.value ?? "";
+    const visibleOrders = filter ? orders.filter((order) => order.status === filter) : orders;
     const eventsById = new Map(events.map((event) => [event.id, event]));
 
+    function selectFilter(event: MouseEvent<HTMLAnchorElement>, value: string) {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (filter !== value) window.history.pushState(null, "", filterHref(value));
+    }
 
 
     return (
@@ -42,7 +57,8 @@ export default function Content({ filter, orders, events }: {
             </header>
             <nav className="flex flex-wrap gap-2">
                 {filters.map(({ value, label }) =>
-                    <Link key={value} href={value ? `/account/orders?status=${value}` : "/account/orders"}
+                    <Link key={value} href={filterHref(value)} prefetch={false}
+                        onClick={(event) => selectFilter(event, value)}
                         aria-current={filter === value ? "page" : undefined}
                         className={cn("inline-flex min-h-10 items-center rounded-lg border px-3 text-sm focus-visible:ring-2 focus-visible:ring-brand", filter === value ? "border-brand/30 bg-brand-soft font-medium text-brand" : "hover:bg-muted")}>
                         {label}
@@ -64,7 +80,8 @@ export default function Content({ filter, orders, events }: {
                     )}
 
                     <Button asChild variant={filter ? "outline" : "brand"} className="mt-6 h-11 px-4">
-                        <Link href={filter ? "/account/orders" : "/events"}>
+                        <Link href={filter ? "/account/orders" : "/events"} prefetch={false}
+                            onClick={filter ? (event) => selectFilter(event, "") : undefined}>
                             {filter ? "ดูคำสั่งซื้อทั้งหมด" : "ดูงานทั้งหมด"}
                         </Link>
                     </Button>

@@ -5,15 +5,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { TicketItem } from "@/lib/api-types";
 import { bookingDateLabel } from "@/lib/booking-days";
 import { cn } from "@/lib/utils";
-import { requirePageUser } from "@/server/auth/page-user";
+import { requireAccountUserId } from "@/server/auth/page-user";
 import { getEventsByIds } from "@/server/services/event.service";
 import { getMyTickets } from "@/server/services/order.service";
 import { CalendarDays, CircleCheck, CircleX, Clock3, QrCode, type LucideIcon } from "lucide-react";
-import Image from "next/image";
 import Link from "next/link";
 import { connection } from "next/server";
-import QRCode from "qrcode";
 import { Suspense } from "react";
+import { TicketQrDownload, TicketQrImage } from "./ticket-qr";
 
 const ticketStatuses: Record<TicketItem["status"], { label: string; message: string; icon: LucideIcon }> = {
     PENDING: { label: "รอยืนยันการชำระ", message: "QR จะแสดงเมื่อยืนยันการชำระ", icon: Clock3 },
@@ -33,15 +32,11 @@ export default function MyTicketsPage(props: Props) {
 async function TicketsContent({ searchParams }: Props) {
     const { order } = await searchParams;
     await connection();
-    const user = await requirePageUser(typeof order === "string" ? `/account/tickets?order=${encodeURIComponent(order)}` : "/account/tickets");
-    const tickets = await getMyTickets(user.id);
+    const userId = await requireAccountUserId(typeof order === "string" ? `/account/tickets?order=${encodeURIComponent(order)}` : "/account/tickets");
+    const tickets = await getMyTickets(userId);
     const visibleTickets = tickets.filter((ticket) => typeof order !== "string" || ticket.orderId === order);
     const events = await getEventsByIds(visibleTickets.map((ticket) => ticket.eventId));
     const eventTitles = new Map(events.map((event) => [event.id, event.title]));
-    const cards = await Promise.all(visibleTickets.map(async (ticket) => ({
-        ticket,
-        qr: ticket.status === "ACTIVE" && ticket.qrToken ? await QRCode.toDataURL(ticket.qrToken, { width: 320, margin: 4 }) : null,
-    })));
 
     return (
         <div className="space-y-5">
@@ -50,12 +45,13 @@ async function TicketsContent({ searchParams }: Props) {
                 <p className="text-sm text-muted-foreground">แสดง QR ของบัตรแต่ละใบที่จุดเช็กอินหลังยืนยันการชำระเงินแล้ว</p>
                 {order && <Button asChild variant="outline"><Link href="/account/tickets">ดูบัตรทั้งหมด</Link></Button>}
             </header>
-            {!cards.length && <BookCard title="ยังไม่พบบัตร">
+            {!visibleTickets.length && <BookCard title="ยังไม่พบบัตร">
                 <p className="text-sm text-muted-foreground">ตรวจสอบรายการของคุณได้จากประวัติคำสั่งซื้อ</p>
                 <Button asChild variant="brand"><Link href="/account/orders">ดูประวัติคำสั่งซื้อ</Link></Button>
             </BookCard>}
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                {cards.map(({ ticket, qr }) => {
+                {visibleTickets.map((ticket) => {
+                    const qrToken = ticket.status === "ACTIVE" ? ticket.qrToken : "";
                     const { label, message, icon: StatusIcon } = ticketStatuses[ticket.status];
                     return (
                         <BookCard
@@ -68,10 +64,10 @@ async function TicketsContent({ searchParams }: Props) {
                             </Badge>
                             <div className={cn(
                                 "relative mx-auto flex aspect-square w-full max-w-48 flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border",
-                                qr ? "bg-white" : "border-dashed bg-muted px-4 text-center text-muted-foreground",
+                                qrToken ? "bg-white" : "border-dashed bg-muted px-4 text-center text-muted-foreground",
                             )}>
-                                {qr ? (
-                                    <Image src={qr} alt={`QR เข้างานสำหรับบัตร ${ticket.ticketCode}`} fill unoptimized sizes="192px" className="object-contain" />
+                                {qrToken ? (
+                                    <TicketQrImage token={qrToken} ticketCode={ticket.ticketCode} />
                                 ) : (
                                     <>
                                         <StatusIcon className="size-7 shrink-0" aria-hidden="true" />
@@ -102,7 +98,7 @@ async function TicketsContent({ searchParams }: Props) {
                                         <p key={souvenirId} className="text-muted-foreground">รับ {name}{size ? ` · ขนาด ${size}` : ""}</p>
                                     ))}
                                 </div>
-                                {qr && <Button asChild variant="outline" className="mt-auto h-10 w-full"><a href={qr} download={`${ticket.ticketCode}.png`}>บันทึก QR</a></Button>}
+                                {qrToken && <TicketQrDownload token={qrToken} ticketCode={ticket.ticketCode} />}
                             </div>
                         </BookCard>
                     );

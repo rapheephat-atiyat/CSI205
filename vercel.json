@@ -1,0 +1,9 @@
+{
+    "$schema": "https://openapi.vercel.sh/vercel.json",
+    "functions": {
+        "app/(main)/account/orders/page.tsx": { "regions": ["sin1"] },
+        "app/(main)/account/tickets/page.tsx": { "regions": ["sin1"] },
+        "app/api/orders/route.ts": { "regions": ["sin1"] },
+        "app/api/me/tickets/route.ts": { "regions": ["sin1"] }
+    }
+}
