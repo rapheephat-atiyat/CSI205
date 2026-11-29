@@ -1,5 +1,4 @@
-import { connection } from "next/server"
-import { Suspense } from "react"
+import { demoAccountPassword } from "@/lib/demo-accounts"
 import LoginForm from "./login-form"
 
 const demoAccounts = [
@@ -9,11 +8,7 @@ const demoAccounts = [
   { role: "Staff", email: "staff@tuatua.com" },
 ]
 
-async function DemoLoginAccounts() {
-  await connection()
-  const password = process.env.DEMO_LOGIN_PASSWORD
-  if (!password) return null
-
+function DemoLoginAccounts() {
   return (
     <section aria-labelledby="demo-login-title" className="mt-5 rounded-xl border border-border bg-muted/60 p-4 text-sm text-foreground">
       <h2 id="demo-login-title" className="font-semibold">บัญชีสำหรับ Demo</h2>
@@ -27,7 +22,7 @@ async function DemoLoginAccounts() {
       </dl>
       <p className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 border-t border-border pt-3">
         <span className="text-muted-foreground">รหัสผ่านทุกบัญชี</span>
-        <code className="max-w-full rounded bg-background px-2 py-0.5 font-semibold wrap-anywhere">{password}</code>
+        <code className="max-w-full rounded bg-background px-2 py-0.5 font-semibold wrap-anywhere">{demoAccountPassword}</code>
       </p>
     </section>
   )
@@ -36,9 +31,7 @@ async function DemoLoginAccounts() {
 export default function LoginPage() {
   return (
     <LoginForm>
-      <Suspense fallback={null}>
-        <DemoLoginAccounts />
-      </Suspense>
+      <DemoLoginAccounts />
     </LoginForm>
   )
 }
