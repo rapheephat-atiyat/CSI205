@@ -24,6 +24,8 @@ const redisUrl = process.env.TEST_REDIS_URL;
 if (redisUrl) assert.ok(["localhost", "127.0.0.1"].includes(new URL(redisUrl).hostname), "FAQ cache tests require local Redis.");
 const redisPrefix = `tuatua:faq-test:${randomUUID()}`;
 const redis = redisUrl ? new Redis(redisUrl, { lazyConnect: true, connectTimeout: 2000, retryStrategy: () => null }) : undefined;
+const faqCacheKey = `${redisPrefix}:public:v1:public-faq`;
+const eventsCacheKey = `${redisPrefix}:public:v1:public-events`;
 const adminUrl = new URL(databaseUrl);
 adminUrl.pathname = "/postgres";
 const adminPool = new Pool({ connectionString: adminUrl.href, max: 1, connectionTimeoutMillis: 5000 });
@@ -135,6 +137,7 @@ before(async () => {
 }, { timeout: 180000 });
 
 after(async () => {
+    if (redis?.status === "ready") await redis.del(faqCacheKey, eventsCacheKey).catch(() => undefined);
     redis?.disconnect();
     if (server?.pid && server.exitCode === null) {
         if (process.platform === "win32") {
@@ -237,45 +240,64 @@ test("FAQ HTTP API with real sessions and an isolated migrated database", { time
         denied(await request(`/api/admin/faq/questions/${question.id}`, "DELETE", undefined, adminCookie), 404, "FAQ_QUESTION_NOT_FOUND");
     });
 
-    await t.test("public FAQ reads reuse cache and admin edits invalidate it", async () => {
+    await t.test("public FAQ cache lasts a day and admin writes rebuild it", async () => {
         const publishedCategory = ok(await request<FaqCategoryAdminItem>("/api/admin/faq/categories", "POST", { name: "Cache verification", icon: "ticket", isPublished: true }, adminCookie), 201);
         const item = ok(await request<FaqQuestionAdminItem>("/api/admin/faq/questions", "POST", { categoryId: publishedCategory.id, question: "Cached question", answer: "Original answer", isPublished: true }, adminCookie), 201);
         const readAnswer = async () => ok(await request<FaqCategoryItem[]>("/api/faq")).find((entry) => entry.id === publishedCategory.id)?.questions.find((entry) => entry.id === item.id)?.answer;
-        assert.equal(await readAnswer(), "Original answer");
         if (redis) {
-            const key = `${redisPrefix}:public:v1:public-faq`;
-            assert.match(await redis.get(key) ?? "", /Original answer/);
-            const ttl = await redis.ttl(key);
-            assert.ok(ttl > 0 && ttl <= 60, `Expected a bounded Redis TTL, got ${ttl}`);
+            assert.match(await redis.get(faqCacheKey) ?? "", /Original answer/);
+            const ttl = await redis.ttl(faqCacheKey);
+            assert.ok(ttl > 86300 && ttl <= 86400, `Expected a one-day FAQ TTL, got ${ttl}`);
         }
+        assert.equal(await readAnswer(), "Original answer");
         // A direct DB write bypasses invalidation, proving a repeated public read uses cache.
         await source.query("UPDATE faq_questions SET answer = $1 WHERE id = $2", ["Direct DB edit", item.id]);
         assert.equal(await readAnswer(), "Original answer");
         if (redis) {
-            await redis.set(`${redisPrefix}:public:v1:public-faq`, "[invalid JSON", "EX", 60);
+            await redis.set(faqCacheKey, "[invalid JSON", "EX", 60);
             assert.equal(await readAnswer(), "Direct DB edit");
         }
         ok(await request(`/api/admin/faq/questions/${item.id}`, "PATCH", { answer: "Admin published answer" }, adminCookie));
+        if (redis) assert.match(await redis.get(faqCacheKey) ?? "", /Admin published answer/);
         assert.equal(await readAnswer(), "Admin published answer");
-        ok(await request(`/api/admin/faq/categories/${publishedCategory.id}`, "PATCH", { isPublished: false }, adminCookie));
+        ok(await request(`/api/admin/faq/questions/${item.id}`, "DELETE", undefined, adminCookie));
+        if (redis) {
+            const cached = await redis.get(faqCacheKey) ?? "";
+            assert.match(cached, /Cache verification/);
+            assert.doesNotMatch(cached, /Admin published answer/);
+        }
         assert.equal(await readAnswer(), undefined);
+        ok(await request(`/api/admin/faq/categories/${publishedCategory.id}`, "PATCH", { isPublished: false }, adminCookie));
+        if (redis) assert.doesNotMatch(await redis.get(faqCacheKey) ?? "", /Cache verification/);
+        assert.equal(ok(await request<FaqCategoryItem[]>("/api/faq")).some((entry) => entry.id === publishedCategory.id), false);
     });
 
-    await t.test("event create, edit and delete invalidate the public catalog", async () => {
+    await t.test("public events cache lasts a day and admin writes rebuild it", async () => {
         const list = async () => ok(await request<EventSummary[]>("/api/events"));
         const initialEvents = await list();
         assert.deepEqual(initialEvents.map((item) => item.slug), ["faq-test"]);
+        if (redis) {
+            const ttl = await redis.ttl(eventsCacheKey);
+            assert.ok(ttl > 86300 && ttl <= 86400, `Expected a one-day events TTL, got ${ttl}`);
+        }
         const event = ok(await request<EventDetail>("/api/admin/events", "POST", {
             slug: "cache-verification", title: "Original event", subTitle: "Test", banner: "", thumbnail: "", venue: "Test", description: "Test", tags: [],
             buyAt: "2026-01-01T00:00:00.000Z", buyEndAt: "2027-01-01T00:00:00.000Z", minTicketQTY: 1, maxTicketQTY: 5,
         }, adminCookie), 201);
+        if (redis) assert.match(await redis.get(eventsCacheKey) ?? "", /Original event/);
         assert.equal((await list()).find((item) => item.id === event.id)?.title, "Original event");
         ok(await request(`/api/admin/events/${event.id}`, "PATCH", { title: "Updated event" }, adminCookie));
+        if (redis) assert.match(await redis.get(eventsCacheKey) ?? "", /Updated event/);
         assert.equal((await list()).find((item) => item.id === event.id)?.title, "Updated event");
         ok(await request(`/api/admin/events/${event.id}`, "DELETE", undefined, adminCookie));
+        if (redis) assert.doesNotMatch(await redis.get(eventsCacheKey) ?? "", /Updated event/);
         assert.equal((await list()).some((item) => item.id === event.id), false);
         ok(await request(`/api/admin/events/${initialEvents[0].id}`, "DELETE", undefined, adminCookie));
+        if (redis) assert.equal(await redis.get(eventsCacheKey), "[]");
         assert.deepEqual(await list(), [], "An empty catalog must not be replaced with demo events");
+        ok(await request(`/api/admin/events/${event.id}/restore`, "POST", undefined, adminCookie));
+        if (redis) assert.match(await redis.get(eventsCacheKey) ?? "", /Updated event/);
+        assert.equal((await list()).find((item) => item.id === event.id)?.title, "Updated event");
     });
 
     await t.test("profile reads stay private and suspension blocks an existing session", async () => {
