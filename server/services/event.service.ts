@@ -37,7 +37,7 @@ export async function getEventBySlug(slug: string): Promise<EventDetail> {
 export async function getEventsByIds(ids: readonly string[]): Promise<Pick<EventSummary, "id" | "slug" | "title">[]> {
     if (!ids.length) return [];
     const eventIds = [...new Set(ids)].sort();
-    return readDataCache({ scopes: ["events"], ttl: 60 }, ["event-labels", eventIds], async () => {
+    return readDataCache({ scopes: ["events"], ttl: 24 * 60 * 60 }, ["event-labels", eventIds], async () => {
         const db = await getDatabase();
         const events = await db.getRepository(Events).find({
             where: { id: In(eventIds) },

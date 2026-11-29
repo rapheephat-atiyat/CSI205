@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { after, before, test } from "node:test";
@@ -215,9 +215,12 @@ test("admin workflows through real HTTP sessions and a migrated disposable datab
         assert.equal(quota.sold, all.filter((ticket) => ticket.status !== "CANCELLED").length);
     });
     await t.test("shipping persists tracking for paid orders and rejects backward transitions", async () => {
+        const orderHistory = () => request<OrderDetail[]>("/api/orders", "GET", undefined, customer).then((reply) => ok(reply));
+        assert.equal((await orderHistory()).find(({ id }) => id === approved.id)?.shipping?.trackingNumber, null);
         denied(await request(path() + `/orders/${approved.id}/shipping`, "PATCH", { status: "SHIPPED" }, scoped), 422);
         const shipped = ok(await request<AdminOrderDetail>(path() + `/orders/${approved.id}/shipping`, "PATCH", { status: "SHIPPED", carrier: "Test carrier", trackingNumber: "TEST-001" }, scoped));
         assert.equal(shipped.shipping?.trackingNumber, "TEST-001"); assert.ok(shipped.shipping?.shippedAt);
+        assert.equal((await orderHistory()).find(({ id }) => id === approved.id)?.shipping?.trackingNumber, "TEST-001");
         ok(await request(path() + `/orders/${approved.id}/shipping`, "PATCH", { status: "DELIVERED" }, owner));
         denied(await request(path() + `/orders/${approved.id}/shipping`, "PATCH", { status: "PENDING" }, owner), 409);
     });
@@ -513,6 +516,57 @@ test("admin workflows through real HTTP sessions and a migrated disposable datab
         assert.equal(withLegacy.find(({ orderId }) => orderId === oneDay.id)?.attendanceDate, "2026-12-06");
         assert.equal(withLegacy.find(({ orderId }) => orderId === approved.id)?.attendanceDate, null);
         assert.equal(approved.attendanceDate, null);
+    });
+
+    await t.test("account lists cache per owner and refresh after payment, check-in and expiry", async () => {
+        const buyer = await signup("account-cache-buyer");
+        const readOrders = () => request<OrderDetail[]>("/api/orders", "GET", undefined, buyer).then((reply) => ok(reply));
+        const readTickets = () => request<TicketItem[]>("/api/me/tickets", "GET", undefined, buyer).then((reply) => ok(reply));
+        const placeOrder = () => request<OrderDetail>("/api/orders", "POST", {
+            requestId: randomUUID(), eventId: firstEvent.id, deliveryMethod: "NONE",
+            items: [{ eventTicketId: ticketType.id, quantity: 1, attendees: [{ firstName: "Cache", lastName: "Buyer" }] }],
+        }, buyer).then((reply) => ok(reply, 201));
+
+        assert.deepEqual(await readOrders(), []);
+        assert.deepEqual(await readTickets(), []);
+        if (redis) {
+            const ownerHash = createHash("sha256").update(buyer.id).digest("hex");
+            const revisionKey = `{${redisPrefix}:data:v1}:revision:account-orders:${ownerHash}`;
+            const revision = await redis.get(revisionKey);
+            assert.ok(revision);
+            assert.ok(await redis.ttl(revisionKey) >= 600);
+
+            const unrelated = await createOrder();
+            ok(await request(`/api/orders/${unrelated.id}`, "PATCH", { action: "cancel" }, customer));
+            assert.equal(await redis.get(revisionKey), revision);
+        }
+
+        const placed = await placeOrder();
+        assert.equal((await readOrders()).find(({ id }) => id === placed.id)?.status, "PENDING");
+        assert.equal((await readTickets()).find(({ orderId }) => orderId === placed.id)?.status, "PENDING");
+        ok(await request(`/api/orders/${placed.id}`, "PATCH", { action: "submit", proof }, buyer));
+        const withProof = (await readOrders()).find(({ id }) => id === placed.id);
+        assert.equal(withProof?.hasPaymentSlip, true);
+        assert.equal(withProof?.paymentSlip, null);
+
+        ok(await request(path() + `/orders/${placed.id}/review`, "POST", { decision: "APPROVE" }, owner));
+        assert.equal((await readOrders()).find(({ id }) => id === placed.id)?.status, "PAID");
+        const [active] = await readTickets();
+        assert.equal(active.status, "ACTIVE");
+        ok(await request("/api/tickets/scan", "POST", { qrToken: active.qrToken, action: "in" }, owner));
+        assert.equal((await readTickets())[0].status, "USED");
+        ok(await request("/api/tickets/scan", "POST", { qrToken: active.qrToken, action: "out" }, owner));
+        assert.equal((await readTickets())[0].status, "ACTIVE");
+
+        const expiring = await placeOrder();
+        await source.manager.update(Order, { id: expiring.id }, { createdAt: new Date(Date.now() - 30 * 60 * 1000 + 3000) });
+        assert.equal((await readOrders()).find(({ id }) => id === expiring.id)?.status, "PENDING");
+        await new Promise((resolve) => setTimeout(resolve, 3100));
+        assert.equal((await readOrders()).find(({ id }) => id === expiring.id)?.status, "CANCELLED");
+        assert.equal((await readTickets()).find(({ orderId }) => orderId === expiring.id)?.status, "CANCELLED");
+        await source.manager.update(User, { id: buyer.id }, { status: "SUSPENDED" });
+        denied(await request("/api/orders", "GET", undefined, buyer), 403);
+        denied(await request("/api/me/tickets", "GET", undefined, buyer), 403);
     });
 });
 
