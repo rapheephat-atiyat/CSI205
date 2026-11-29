@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import { Redis } from "ioredis";
 
-const CACHE_TTL_SECONDS = 60;
+const PUBLIC_CACHE_TTL_SECONDS = 24 * 60 * 60;
 const INVALIDATION_TTL_SECONDS = 300;
 const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
@@ -95,7 +95,7 @@ export async function readPublicCache<T>(tag: string, read: () => Promise<T[]>):
     const result = read().then(async (data) => {
         const payload = JSON.stringify(data);
         if (Buffer.byteLength(payload) <= MAX_PAYLOAD_BYTES) {
-            await tryRedis((redis) => redis.eval(writeIfUnchanged, 1, key, cached ?? "", payload, CACHE_TTL_SECONDS));
+            await tryRedis((redis) => redis.eval(writeIfUnchanged, 1, key, cached ?? "", payload, PUBLIC_CACHE_TTL_SECONDS));
         }
         return data;
     });
@@ -107,7 +107,15 @@ export async function readPublicCache<T>(tag: string, read: () => Promise<T[]>):
     }
 }
 
-export async function invalidateRedisCache(tag: string) {
+export async function refreshPublicCache<T>(tag: string, read: () => Promise<T[]>) {
     if (!hasRedisCache()) return;
-    await tryRedis((redis) => redis.set(cacheKey(tag), `!${randomUUID()}`, "EX", INVALIDATION_TTL_SECONDS));
+
+    const invalidated = await tryRedis((redis) => redis.set(cacheKey(tag), `!${randomUUID()}`, "EX", INVALIDATION_TTL_SECONDS));
+    if (!invalidated) return;
+
+    try {
+        await readPublicCache(tag, read);
+    } catch {
+        console.warn(`Could not rebuild ${tag} cache. The next read will retry.`);
+    }
 }

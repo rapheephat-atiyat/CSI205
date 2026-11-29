@@ -2,7 +2,11 @@ import "server-only";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { hasRedisCache, redisNamespace, tryRedis } from "./redis";
 
-export type DataScope = "events" | "faq" | "orders" | "users" | "stores" | "wallet" | "pricing" | "activity";
+export type DataScope = "events" | "faq" | "orders" | "users" | "stores" | "wallet" | "pricing" | "activity" | `account-orders:${string}`;
+
+export function accountOrderScope(userId: string): DataScope {
+    return `account-orders:${createHash("sha256").update(userId).digest("hex")}`;
+}
 
 function namespace() {
     // A shared hash slot lets an invalidation update several revisions atomically.
@@ -13,22 +17,44 @@ function revisionKey(scope: DataScope) {
     return `${namespace()}:revision:${scope}`;
 }
 
-const readRevisions = `
+const readCurrentValue = `
     local versions = {}
-    for index, key in ipairs(KEYS) do
+    local minimumTtl = tonumber(ARGV[2])
+    local revisionTtl = math.max(300, minimumTtl + 300)
+    for index = 2, #KEYS do
+        local key = KEYS[index]
         local version = redis.call('GET', key)
         if not version then
             version = ARGV[1]
-            redis.call('SET', key, version, 'EX', 300)
+            redis.call('SET', key, version, 'EX', revisionTtl)
+        elseif redis.call('TTL', key) < minimumTtl then
+            redis.call('EXPIRE', key, revisionTtl)
         end
-        versions[index] = version
+        versions[index - 1] = version
     end
-    return versions
+    local revision = table.concat(versions, ':')
+    local prefix = revision .. '|'
+    local value = redis.call('GET', KEYS[1])
+    if value and string.sub(value, 1, #prefix) == prefix then
+        return {revision, string.sub(value, #prefix + 1)}
+    end
+    if value then redis.call('DEL', KEYS[1]) end
+    return {revision}
 `;
 
 const replaceRevisions = `
     for _, key in ipairs(KEYS) do
         redis.call('SET', key, ARGV[1], 'EX', 300)
+    end
+`;
+
+const writeCurrentValue = `
+    local versions = redis.call('MGET', unpack(KEYS, 2))
+    for _, version in ipairs(versions) do
+        if not version then return end
+    end
+    if table.concat(versions, ':') == ARGV[1] then
+        return redis.call('SET', KEYS[1], ARGV[1] .. '|' .. ARGV[2], 'EX', ARGV[3])
     end
 `;
 
@@ -71,35 +97,36 @@ export async function readDataCache<T>(policy: CachePolicy, parts: readonly unkn
     const identity = JSON.stringify(parts);
     if (Buffer.byteLength(identity) > 1024) return load();
 
-    const revisions = await tryRedis((redis) => redis.eval(
-        readRevisions, policy.scopes.length, ...policy.scopes.map(revisionKey), randomUUID(),
-    ) as Promise<string[]>);
-    if (!revisions) return load();
-
     const hash = encryptionKey ? createHmac("sha256", encryptionKey) : createHash("sha256");
-    const digest = hash.update(JSON.stringify([identity, policy.scopes, revisions])).digest("hex");
+    const digest = hash.update(JSON.stringify([identity, policy.scopes])).digest("hex");
     const key = `${namespace()}:${policy.public ? "public" : "private"}:${digest}`;
-    const cached = await tryRedis((redis) => redis.get(key));
-    if (cached === undefined) return load();
-    if (cached !== null) {
+    const keys = [key, ...policy.scopes.map(revisionKey)];
+    const entry = await tryRedis((redis) => redis.eval(
+        readCurrentValue, keys.length, ...keys, randomUUID(), policy.ttl + 60,
+    ) as Promise<[string, string?]>);
+    if (!entry) return load();
+
+    const [revision, cached] = entry;
+    const versionedKey = `${key}:${revision}`;
+    if (cached !== undefined) {
         try {
-            return decode<T>(cached, key, encryptionKey);
+            return decode<T>(cached, versionedKey, encryptionKey);
         } catch { /* Replace unreadable entries, including entries from an old secret. */ }
     }
 
-    const inFlight = pending.get(key);
+    const inFlight = pending.get(versionedKey);
     if (inFlight) return inFlight as Promise<T>;
     const fresh = load().then(async (value) => {
-        const payload = encode(value, key, encryptionKey);
+        const payload = encode(value, versionedKey, encryptionKey);
         if (Buffer.byteLength(payload) <= maxBytes) {
-            await tryRedis((redis) => redis.set(key, payload, "EX", policy.ttl));
+            await tryRedis((redis) => redis.eval(writeCurrentValue, keys.length, ...keys, revision, payload, policy.ttl));
         }
         return value;
     });
-    pending.set(key, fresh);
+    pending.set(versionedKey, fresh);
     try {
         return await fresh;
     } finally {
-        pending.delete(key);
+        pending.delete(versionedKey);
     }
 }

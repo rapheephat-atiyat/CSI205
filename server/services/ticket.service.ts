@@ -1,4 +1,5 @@
 import "server-only";
+import { accountOrderScope, invalidateData } from "@/server/cache/data";
 import { getDatabase } from "@/server/database/database.souce";
 import { Events, EventTicket, Ticket, type User } from "@/server/database/entities";
 import type { EventTicketInput, EventTicketItem, TicketItem } from "@/lib/api-types";
@@ -138,7 +139,7 @@ export async function scanTicket(staff: User, qrToken: string, action: "in" | "o
 
     const tokenOrCode = qrToken.trim();
     const db = await getDatabase();
-    return db.transaction(async (manager) => {
+    const result = await db.transaction(async (manager) => {
         const ticket = await manager.findOne(Ticket, {
             where: [{ qrToken: tokenOrCode }, { ticketCode: tokenOrCode }],
             relations: { eventTicket: true, user: true },
@@ -169,6 +170,8 @@ export async function scanTicket(staff: User, qrToken: string, action: "in" | "o
 
         return toTicketItem(await manager.save(ticket));
     });
+    await invalidateData("orders", accountOrderScope(result.userId));
+    return result;
 }
 
 export function toEventTicketItem(ticketType: EventTicket): EventTicketItem {

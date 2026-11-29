@@ -1,7 +1,7 @@
 import Content from "@/app/(main)/account/orders/client";
 import Error from "@/app/(main)/account/orders/error";
 import { Skeleton } from "@/components/ui/skeleton";
-import { requirePageUser } from "@/server/auth/page-user";
+import { requireAccountUserId } from "@/server/auth/page-user";
 import { getEventsByIds } from "@/server/services/event.service";
 import { getMyOrders } from "@/server/services/order.service";
 import { connection } from "next/server";
@@ -9,13 +9,6 @@ import { Suspense } from "react";
 
 
 type Props = { searchParams: Promise<{ status?: string | string[] }> };
-
-const filters = [
-    { value: "", label: "ทั้งหมด" },
-    { value: "PENDING", label: "รอชำระ / รอตรวจ" },
-    { value: "PAID", label: "ชำระแล้ว" },
-    { value: "CANCELLED", label: "ยกเลิกแล้ว" },
-];
 
 export default function page(props: Props) {
     return (
@@ -27,11 +20,15 @@ export default function page(props: Props) {
 
 async function OrdersContent({ searchParams }: Props) {
     const { status } = await searchParams;
-    const filter = filters.find((item) => item.value === status)?.value ?? "";
     await connection();
-    const user = await requirePageUser(filter ? `/account/orders?status=${filter}` : "/account/orders");
-    const orders = await getMyOrders(user.id).catch(() => null);
+    const userId = await requireAccountUserId(typeof status === "string" ? `/account/orders?status=${encodeURIComponent(status)}` : "/account/orders");
+    const orders = await getMyOrders(userId).catch(() => null);
     if (!orders) return <Error message="โหลดคำสั่งซื้อไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" />;
     const events = await getEventsByIds(orders.map((order) => order.eventId)).catch(() => []);
-    return <Content filter={filter} orders={orders} events={events} />;
+    const history = orders.map(({ id, orderNo, eventId, status, hasPaymentSlip, attendanceDate, createdAt, total, tickets, souvenirItems, deliveryMethod, shipping }) => ({
+        id, orderNo, eventId, status, hasPaymentSlip, attendanceDate, createdAt, total, souvenirItems, deliveryMethod,
+        tickets: tickets.map(({ id, ticketTypeName, firstName, lastName, unitPrice }) => ({ id, ticketTypeName, firstName, lastName, unitPrice })),
+        shipping: shipping ? { recipientName: shipping.recipientName, trackingNumber: shipping.trackingNumber } : null,
+    }));
+    return <Content orders={history} events={events} />;
 }

@@ -4,6 +4,17 @@ import { getDatabase } from "@/server/database/database.souce";
 import { User } from "@/server/database/entities";
 import { ApiError } from "@/server/http/errors";
 
+export function getFreshAccountSession(headers: Headers) {
+    return getAuth().api.getSession({ headers, query: { disableCookieCache: true } });
+}
+
+export async function requireAccountOwner(request: Request) {
+    const session = await getFreshAccountSession(request.headers);
+    if (!session) throw new ApiError("UNAUTHORIZED", "กรุณาเข้าสู่ระบบ", 401);
+    if (session.user.status !== "ACTIVE") throw new ApiError("ACCOUNT_SUSPENDED", "บัญชีนี้ถูกระงับการใช้งาน", 403);
+    return session.user.id;
+}
+
 export async function getCurrentUser(requestHeaders: Headers): Promise<User | null> {
     const session = await getAuth().api.getSession({ headers: requestHeaders });
     if (!session) {

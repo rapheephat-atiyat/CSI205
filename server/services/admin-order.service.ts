@@ -1,6 +1,6 @@
 import "server-only";
 import type { AdminOrderDetail, AdminOrderFilters, AdminOrderSummary, OrderReviewInput, OrderShippingUpdate, Paginated } from "@/lib/api-types";
-import { readDataCache } from "@/server/cache/data";
+import { accountOrderScope, invalidateData, readDataCache } from "@/server/cache/data";
 import { getDatabase } from "@/server/database/database.souce";
 import { Order, OrderShipping, Ticket } from "@/server/database/entities";
 import { ORDER_STATUSES, SHIPPING_STATUSES, TICKET_STATUSES } from "@/server/database/enums/domain.enum";
@@ -73,11 +73,11 @@ export async function reviewAdminOrder(eventId: string, orderId: string, actorId
     const reason = input.decision === "REJECT" ? readText(input.reason, "เหตุผลที่ไม่อนุมัติ", 500)
         : input.reason == null || input.reason === "" ? null : readText(input.reason, "หมายเหตุ", 500);
     const db = await getDatabase();
-    await db.transaction(async (manager) => {
+    const buyerId = await db.transaction(async (manager) => {
         const order = await manager.findOne(Order, { where: { id: orderId, eventId }, lock: { mode: "pessimistic_write" } });
         if (!order) throw new ApiError("ORDER_NOT_FOUND", "ไม่พบคำสั่งซื้อในงานนี้", 404);
         // The locked decision is the idempotency record. Concurrent repeats cannot issue tickets twice.
-        if (order.reviewDecision === input.decision) return;
+        if (order.reviewDecision === input.decision) return order.userId;
         if (order.status !== ORDER_STATUSES.PENDING || order.reviewDecision) throw new ApiError("ORDER_STATUS_CHANGED", "คำสั่งซื้อนี้ถูกตรวจหรือยกเลิกแล้ว", 409);
         if (!order.paymentSlip) throw new ApiError("PAYMENT_PROOF_REQUIRED", "ยังไม่มีหลักฐานให้ตรวจสอบ", 409);
         const pendingTickets = await manager.find(Ticket, {
@@ -101,7 +101,9 @@ export async function reviewAdminOrder(eventId: string, orderId: string, actorId
         order.reviewReason = reason;
         await manager.save(order);
         await recordAdminActivity(manager, actorId, eventId, input.decision === "APPROVE" ? "order.approve" : "order.reject", orderId, reason);
+        return order.userId;
     });
+    await invalidateData("orders", "wallet", "activity", accountOrderScope(buyerId));
     return getAdminOrder(eventId, orderId);
 }
 
@@ -110,7 +112,7 @@ export async function updateAdminShipping(eventId: string, orderId: string, acto
     const statuses = Object.values(SHIPPING_STATUSES);
     if (!statuses.includes(input.status)) throw new ApiError("VALIDATION_ERROR", "สถานะจัดส่งไม่ถูกต้อง", 422);
     const db = await getDatabase();
-    await db.transaction(async (manager) => {
+    const buyerId = await db.transaction(async (manager) => {
         const order = await manager.findOne(Order, { where: { id: orderId, eventId }, lock: { mode: "pessimistic_write" } });
         if (!order) throw new ApiError("ORDER_NOT_FOUND", "ไม่พบคำสั่งซื้อในงานนี้", 404);
         if (order.status !== ORDER_STATUSES.PAID) throw new ApiError("ORDER_NOT_PAID", "ต้องอนุมัติชำระเงินก่อนจัดส่ง", 409);
@@ -126,6 +128,8 @@ export async function updateAdminShipping(eventId: string, orderId: string, acto
         if (needsTracking && !shipping.shippedAt) shipping.shippedAt = new Date();
         await manager.save(shipping);
         await recordAdminActivity(manager, actorId, eventId, "shipping.update", orderId, input.status);
+        return order.userId;
     });
+    await invalidateData("orders", "activity", accountOrderScope(buyerId));
     return getAdminOrder(eventId, orderId);
 }
